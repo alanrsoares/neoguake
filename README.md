@@ -4,9 +4,10 @@ A Wayland-native drop-down terminal for **GNOME 50/51** (Fedora 45+), built with
 
 ## Architecture
 
-1. **`neoguake-daemon`** (`org.neoguake.Daemon` / `org.neoguake.Terminal`): Single-instance Rust GTK4/Libadwaita/VTE4 daemon. Keeps all tabs, split panes, and running shells alive in the background, unmapping cleanly on Wayland when hidden so there are zero ghost windows in Overview or across stacked monitors.
-2. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `Super+\``), docks the window flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, restores previous focus on hide, tracks monitor/workarea changes, and optionally hides on focus loss.
-3. **`neoguake`** (`neoguake-cli`): CLI controller over D-Bus.
+1. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `Super+\``), docks the terminal flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, restores previous focus on hide, tracks monitor/workarea changes, and supports **two backends** (selectable in Extension Preferences):
+   - **Ghostty (default when installed)**: Drives a dedicated GPU-accelerated Ghostty 1.4+ window (`--class=org.neoguake.Ghostty`, borderless, Catppuccin Mocha, `MesloLGS Nerd Font 13`, OpenGL renderer, Kitty graphics, ligatures) — solving Ghostty's missing `quick-terminal` support on GNOME Wayland! Customize overrides in `~/.config/neoguake/ghostty.conf`.
+   - **Neoguake Daemon (`vte4`)**: Built-in single-instance Rust GTK4/Libadwaita/VTE4 daemon (`org.neoguake.Daemon` / `org.neoguake.Terminal`) with full D-Bus scripting (`run`, `new-tab`, `split`, `reload`).
+2. **`neoguake`** (`neoguake-cli`): CLI controller over D-Bus.
 
 ## Dependencies (Fedora 45)
 

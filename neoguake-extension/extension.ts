@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
@@ -12,8 +13,10 @@ declare const global: Shell.Global;
 
 const DAEMON_BUS = 'org.neoguake.Daemon';
 const DAEMON_PATH = '/org/neoguake/Daemon';
-const TERMINAL_APP_ID = 'org.neoguake.Terminal';
+const VTE_APP_ID = 'org.neoguake.Terminal';
+const GHOSTTY_APP_ID = 'org.neoguake.Ghostty';
 
+type Backend = 'ghostty' | 'vte4';
 type VisibilityState = 'hidden' | 'showing' | 'shown' | 'hiding';
 
 interface Layout {
@@ -40,6 +43,7 @@ export default class NeoguakeExtension extends Extension {
   private _focusSignalId = 0;
   private _workareasSignalId = 0;
   private _heightChangedId = 0;
+  private _backendChangedId = 0;
 
   enable(): void {
     const settings = this.getSettings('org.neoguake.extension');
@@ -95,14 +99,20 @@ export default class NeoguakeExtension extends Extension {
       this._relayoutIfShown();
     });
 
+    // Reset tracked window when switching backend in preferences
+    this._backendChangedId = settings.connect('changed::backend', () => {
+      this._detachActor();
+      this._state = 'hidden';
+    });
+
     // Adopt an already-mapped Neoguake window if the extension was re-enabled
     const existing = this._findExistingActor();
     if (existing?.meta_window) {
       this._attachActor(existing);
-      const layout = this._computeLayout();
-      this._applyStacking(existing.meta_window);
-      this._applyGeometry(existing.meta_window, layout);
-      this._state = 'shown';
+      const win = existing.meta_window;
+      this._applyStacking(win);
+      this._applyGeometry(win, this._computeLayout());
+      this._state = win.minimized ? 'hidden' : 'shown';
     }
   }
 
@@ -126,12 +136,17 @@ export default class NeoguakeExtension extends Extension {
       this._settings.disconnect(this._heightChangedId);
       this._heightChangedId = 0;
     }
+    if (this._backendChangedId && this._settings) {
+      this._settings.disconnect(this._backendChangedId);
+      this._backendChangedId = 0;
+    }
 
     this._clearPreviousFocus();
     this._detachClip();
     if (this._actor) {
       this._actor.remove_all_transitions();
       this._actor.translation_y = 0;
+      this._actor.show();
       const win = this._actor.meta_window;
       if (win) {
         win.unstick();
@@ -162,14 +177,18 @@ export default class NeoguakeExtension extends Extension {
     // Remember whichever window had focus so we can restore it cleanly on hide
     this._capturePreviousFocus();
 
-    // If mid-hide, smoothly reverse direction without unmapping
+    // If mid-hide, smoothly reverse direction
     if (this._state === 'hiding' && this._actor?.meta_window) {
       this._slideDown(this._actor, this._actor.meta_window, false);
       return;
     }
 
-    this._state = 'showing';
-    this._callDaemon('Present');
+    if (this._backend() === 'ghostty') {
+      this._showGhostty();
+    } else {
+      this._state = 'showing';
+      this._callDaemon('Present');
+    }
   }
 
   hide(): void {
@@ -180,7 +199,9 @@ export default class NeoguakeExtension extends Extension {
     const actor = this._actor;
     if (!actor?.meta_window) {
       this._state = 'hidden';
-      this._callDaemon('Withdraw');
+      if (this._backend() === 'vte4') {
+        this._callDaemon('Withdraw');
+      }
       this._restorePreviousFocus();
       return;
     }
@@ -195,6 +216,88 @@ export default class NeoguakeExtension extends Extension {
     if (next !== current) {
       this._settings.set_int('terminal-height', next);
     }
+  }
+
+  private _backend(): Backend {
+    const pref = this._settings?.get_string('backend');
+    if (pref === 'vte4') return 'vte4';
+    if (this._findGhosttyBinary()) return 'ghostty';
+    return 'vte4';
+  }
+
+  private _findGhosttyBinary(): string | null {
+    const fromPath = GLib.find_program_in_path('ghostty');
+    if (fromPath) return fromPath;
+    if (GLib.file_test('/usr/bin/ghostty', GLib.FileTest.IS_EXECUTABLE)) {
+      return '/usr/bin/ghostty';
+    }
+    return null;
+  }
+
+  private _showGhostty(): void {
+    const existing = this._actor?.meta_window ? this._actor : this._findExistingActor();
+    if (existing?.meta_window) {
+      this._attachActor(existing);
+      const win = existing.meta_window;
+      Main.wm.skipNextEffect(existing);
+      if (win.minimized) {
+        win.unminimize();
+      }
+      existing.show();
+      this._slideDown(existing, win, true);
+      return;
+    }
+
+    const bin = this._findGhosttyBinary();
+    if (!bin) {
+      console.error('Neoguake: ghostty binary not found, falling back to VTE4 daemon');
+      this._state = 'showing';
+      this._callDaemon('Present');
+      return;
+    }
+
+    this._state = 'showing';
+    try {
+      Gio.Subprocess.new(
+        [
+          bin,
+          `--class=${GHOSTTY_APP_ID}`,
+          '--window-decoration=none',
+          '--gtk-titlebar=false',
+          '--gtk-single-instance=true',
+          '--quit-after-last-window-closed=false',
+          '--theme=Catppuccin Mocha',
+          '--font-family=MesloLGS Nerd Font',
+          '--font-size=13',
+          '--background-opacity=0.92',
+          '--unfocused-split-opacity=0.72',
+          '--mouse-hide-while-typing=true',
+          '--window-padding-x=10',
+          '--window-padding-y=6',
+          '--config-file=?~/.config/neoguake/ghostty.conf',
+        ],
+        Gio.SubprocessFlags.NONE,
+      );
+    } catch (err) {
+      console.error('Neoguake: failed to spawn ghostty:', err);
+      this._state = 'hidden';
+    }
+  }
+
+  private _finishHide(actor: Meta.WindowActor): void {
+    this._detachClip();
+    this._state = 'hidden';
+
+    const win = actor.meta_window;
+    if (win && this._isGhosttyWindow(win)) {
+      Main.wm.skipNextEffect(actor);
+      win.minimize();
+      actor.hide();
+    } else {
+      this._callDaemon('Withdraw');
+    }
+
+    this._restorePreviousFocus();
   }
 
   private _relayoutIfShown(): void {
@@ -231,17 +334,30 @@ export default class NeoguakeExtension extends Extension {
     }
   }
 
-  private _isNeoguakeWindow(win: Meta.Window): boolean {
+  private _isGhosttyWindow(win: Meta.Window): boolean {
     const appId = win.get_gtk_application_id();
-    if (appId === TERMINAL_APP_ID) return true;
+    if (appId === GHOSTTY_APP_ID) return true;
+    const wmClass = win.get_wm_class()?.toLowerCase() ?? '';
+    return wmClass === GHOSTTY_APP_ID.toLowerCase();
+  }
 
+  private _isVteWindow(win: Meta.Window): boolean {
+    const appId = win.get_gtk_application_id();
+    if (appId === VTE_APP_ID) return true;
     const wmClass = win.get_wm_class()?.toLowerCase() ?? '';
     return wmClass === 'org.neoguake.terminal' || wmClass === 'neoguake-daemon';
   }
 
+  private _isNeoguakeWindow(win: Meta.Window): boolean {
+    return this._isGhosttyWindow(win) || this._isVteWindow(win);
+  }
+
   private _findExistingActor(): Meta.WindowActor | null {
+    const preferGhostty = this._backend() === 'ghostty';
     for (const actor of global.get_window_actors()) {
-      if (actor.meta_window && this._isNeoguakeWindow(actor.meta_window)) {
+      const win = actor.meta_window;
+      if (!win) continue;
+      if (preferGhostty ? this._isGhosttyWindow(win) : this._isVteWindow(win)) {
         return actor;
       }
     }
@@ -370,10 +486,7 @@ export default class NeoguakeExtension extends Extension {
     this._state = 'hiding';
 
     if (layout.duration <= 0) {
-      this._detachClip();
-      this._state = 'hidden';
-      this._callDaemon('Withdraw');
-      this._restorePreviousFocus();
+      this._finishHide(actor);
       return;
     }
 
@@ -385,10 +498,7 @@ export default class NeoguakeExtension extends Extension {
       mode: Clutter.AnimationMode.EASE_IN_CUBIC,
       onComplete: () => {
         if (this._actor !== actor) return;
-        this._detachClip();
-        this._state = 'hidden';
-        this._callDaemon('Withdraw');
-        this._restorePreviousFocus();
+        this._finishHide(actor);
       },
     });
   }

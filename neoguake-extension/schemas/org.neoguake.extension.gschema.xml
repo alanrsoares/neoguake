@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.neoguake.extension" path="/org/neoguake/extension/">
+    <key name="backend" type="s">
+      <choices>
+        <choice value="ghostty"/>
+        <choice value="vte4"/>
+      </choices>
+      <default>'ghostty'</default>
+      <summary>Terminal backend</summary>
+      <description>Terminal engine to dock: 'ghostty' (GPU-accelerated Ghostty) or 'vte4' (built-in Rust/VTE4 daemon).</description>
+    </key>
     <key name="toggle-shortcut" type="as">
       <default>['&lt;Super&gt;grave']</default>
       <summary>Toggle hotkey</summary>

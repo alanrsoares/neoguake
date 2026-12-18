@@ -6,6 +6,7 @@ import Gtk from 'gi://Gtk';
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 const DEFAULT_SHORTCUT = '<Super>grave';
+const BACKEND_IDS = ['ghostty', 'vte4'] as const;
 
 export default class NeoguakePreferences extends ExtensionPreferences {
   async fillPreferencesWindow(window: Adw.PreferencesWindow): Promise<void> {
@@ -16,6 +17,30 @@ export default class NeoguakePreferences extends ExtensionPreferences {
       icon_name: 'utilities-terminal-symbolic',
     });
     window.add(page);
+
+    // Terminal Backend
+    const engineGroup = new Adw.PreferencesGroup({
+      title: 'Terminal Engine',
+    });
+    page.add(engineGroup);
+
+    const backendModel = new Gtk.StringList({
+      strings: ['Ghostty (GPU / OpenGL)', 'Neoguake Daemon (VTE4)'],
+    });
+    const currentBackend = settings.get_string('backend');
+    const initialIdx = Math.max(0, BACKEND_IDS.indexOf(currentBackend as 'ghostty' | 'vte4'));
+
+    const backendRow = new Adw.ComboRow({
+      title: 'Backend',
+      subtitle: 'Ghostty overrides go in ~/.config/neoguake/ghostty.conf',
+      model: backendModel,
+      selected: initialIdx,
+    });
+    backendRow.connect('notify::selected', () => {
+      const id = BACKEND_IDS[backendRow.selected] ?? 'ghostty';
+      settings.set_string('backend', id);
+    });
+    engineGroup.add(backendRow);
 
     // Appearance & Behavior
     const behaviorGroup = new Adw.PreferencesGroup({
