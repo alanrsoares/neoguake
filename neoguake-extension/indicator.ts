@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import type Gio from 'gi://Gio';
 import St from 'gi://St';
 
@@ -26,6 +27,15 @@ export class NeoguakeIndicator {
       style_class: 'system-status-icon',
     });
     button.add_child(icon);
+
+    // Left-click toggles; any other button (or keyboard) falls through to the menu.
+    button.connect('event', (_actor: Clutter.Actor, event: Clutter.Event) => {
+      if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) {
+        handlers.toggle();
+        return Clutter.EVENT_STOP;
+      }
+      return Clutter.EVENT_PROPAGATE;
+    });
 
     if (button.menu instanceof PopupMenu.PopupMenu) {
       const toggleItem = new PopupMenu.PopupMenuItem('Show Terminal');
