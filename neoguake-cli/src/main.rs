@@ -51,6 +51,8 @@ enum Commands {
     },
     /// Print daemon and GNOME Shell extension status
     Status,
+    /// Reload ~/.config/neoguake/config live
+    Reload,
     /// Quit the background daemon
     Quit,
 }
@@ -175,6 +177,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if daemon_active { "running" } else { "stopped" },
                 if visible { "yes" } else { "no" },
             );
+        }
+        Commands::Reload => {
+            conn.call_method(
+                Some(DAEMON_BUS),
+                DAEMON_PATH,
+                Some(DAEMON_BUS),
+                "ReloadConfig",
+                &(),
+            )
+            .await?;
         }
         Commands::Quit => {
             if name_has_owner(&conn, DAEMON_BUS).await {

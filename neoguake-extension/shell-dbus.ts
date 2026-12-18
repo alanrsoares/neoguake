@@ -9,6 +9,9 @@ const SHELL_DBUS_XML = `
     <method name="IsVisible">
       <arg name="visible" type="b" direction="out"/>
     </method>
+    <method name="AdjustHeight">
+      <arg name="delta" type="i" direction="in"/>
+    </method>
   </interface>
 </node>`;
 
@@ -17,6 +20,7 @@ export interface ShellDBusHandlers {
   show(): void;
   hide(): void;
   isVisible(): boolean;
+  adjustHeight(delta: number): void;
 }
 
 export class ShellDBus {
@@ -29,6 +33,7 @@ export class ShellDBus {
       Show: () => handlers.show(),
       Hide: () => handlers.hide(),
       IsVisible: () => handlers.isVisible(),
+      AdjustHeight: (delta: number) => handlers.adjustHeight(delta),
     });
 
     this._busNameId = Gio.bus_own_name(

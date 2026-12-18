@@ -6,6 +6,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 
+mod config;
 mod dbus_service;
 mod theme;
 mod window;
@@ -16,7 +17,7 @@ use window::NeoguakeWindow;
 #[derive(Parser, Debug)]
 #[command(name = "neoguake-daemon", about = "Neoguake background terminal daemon")]
 struct Args {
-    /// Start hidden in the background (used by D-Bus activation)
+    /// Start hidden in the background (used by D-Bus activation / systemd)
     #[arg(long)]
     hidden: bool,
 }
@@ -123,6 +124,11 @@ fn main() -> glib::ExitCode {
                     DaemonCommand::Split(dir) => {
                         if let Some(ref win) = *window_slot.borrow() {
                             win.split(dir);
+                        }
+                    }
+                    DaemonCommand::ReloadConfig => {
+                        if let Some(ref win) = *window_slot.borrow() {
+                            win.reload_config();
                         }
                     }
                     DaemonCommand::Quit => {

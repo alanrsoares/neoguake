@@ -2,9 +2,7 @@ use gtk4::gdk::RGBA;
 use gtk4::pango;
 use vte4::prelude::*;
 
-pub const DEFAULT_FONT: &str = "Monospace 11";
-pub const DEFAULT_SCROLLBACK_LINES: i64 = 10_000;
-pub const BACKGROUND_ALPHA: f32 = 0.92;
+use crate::config::Config;
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> RGBA {
     RGBA::new(
@@ -16,9 +14,9 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> RGBA {
 }
 
 /// Apply Catppuccin Mocha theme and ergonomic defaults to a VTE4 terminal.
-pub fn configure_terminal(terminal: &vte4::Terminal) {
+pub fn configure_terminal(terminal: &vte4::Terminal, config: &Config) {
     let fg = rgba(0xcd, 0xd6, 0xf4, 1.0); // Text
-    let bg = rgba(0x1e, 0x1e, 0x2e, BACKGROUND_ALPHA); // Base (semi-transparent)
+    let bg = rgba(0x1e, 0x1e, 0x2e, config.background_opacity); // Base
     let cursor = rgba(0xf5, 0xe0, 0xdc, 1.0); // Rosewater
     let cursor_fg = rgba(0x1e, 0x1e, 0x2e, 1.0);
     let highlight_bg = rgba(0x45, 0x47, 0x5a, 1.0); // Surface1
@@ -50,9 +48,9 @@ pub fn configure_terminal(terminal: &vte4::Terminal) {
     terminal.set_color_cursor_foreground(Some(&cursor_fg));
     terminal.set_color_highlight(Some(&highlight_bg));
 
-    let font_desc = pango::FontDescription::from_string(DEFAULT_FONT);
+    let font_desc = pango::FontDescription::from_string(&config.font);
     terminal.set_font(Some(&font_desc));
-    terminal.set_scrollback_lines(DEFAULT_SCROLLBACK_LINES);
+    terminal.set_scrollback_lines(config.scrollback_lines);
     terminal.set_audible_bell(false);
     terminal.set_bold_is_bright(true);
     terminal.set_scroll_on_output(false);

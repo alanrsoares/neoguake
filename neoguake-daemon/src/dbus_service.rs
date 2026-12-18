@@ -9,6 +9,7 @@ pub enum DaemonCommand {
     RunCommand(String),
     NewTab(Option<String>),
     Split(SplitDirection),
+    ReloadConfig,
     Quit,
 }
 
@@ -73,6 +74,10 @@ impl DaemonDbus {
         };
         let _ = self.sender.send(DaemonCommand::Split(dir));
         Ok(())
+    }
+
+    async fn reload_config(&self) {
+        let _ = self.sender.send(DaemonCommand::ReloadConfig);
     }
 
     async fn quit(&self) {

@@ -33,8 +33,12 @@ export default class NeoguakeExtension extends Extension {
   private _actorDestroyId = 0;
   private _clipNotifyId = 0;
 
+  private _previousFocus: Meta.Window | null = null;
+  private _previousFocusUnmanagedId = 0;
+
   private _mapSignalId = 0;
   private _focusSignalId = 0;
+  private _workareasSignalId = 0;
   private _heightChangedId = 0;
 
   enable(): void {
@@ -56,6 +60,7 @@ export default class NeoguakeExtension extends Extension {
       show: () => this.show(),
       hide: () => this.hide(),
       isVisible: () => this._state === 'shown' || this._state === 'showing',
+      adjustHeight: (delta: number) => this.adjustHeight(delta),
     });
 
     // Intercept the Neoguake window the instant Mutter maps its actor
@@ -80,11 +85,14 @@ export default class NeoguakeExtension extends Extension {
       }
     });
 
+    // Re-snap automatically when monitors or work areas change while visible
+    this._workareasSignalId = global.display.connect('workareas-changed', () => {
+      this._relayoutIfShown();
+    });
+
     // Live-resize if height setting changes while visible
     this._heightChangedId = settings.connect('changed::terminal-height', () => {
-      if (this._state === 'shown' && this._actor?.meta_window) {
-        this._applyGeometry(this._actor.meta_window, this._computeLayout());
-      }
+      this._relayoutIfShown();
     });
 
     // Adopt an already-mapped Neoguake window if the extension was re-enabled
@@ -110,11 +118,16 @@ export default class NeoguakeExtension extends Extension {
       global.display.disconnect(this._focusSignalId);
       this._focusSignalId = 0;
     }
+    if (this._workareasSignalId) {
+      global.display.disconnect(this._workareasSignalId);
+      this._workareasSignalId = 0;
+    }
     if (this._heightChangedId && this._settings) {
       this._settings.disconnect(this._heightChangedId);
       this._heightChangedId = 0;
     }
 
+    this._clearPreviousFocus();
     this._detachClip();
     if (this._actor) {
       this._actor.remove_all_transitions();
@@ -146,6 +159,9 @@ export default class NeoguakeExtension extends Extension {
       return;
     }
 
+    // Remember whichever window had focus so we can restore it cleanly on hide
+    this._capturePreviousFocus();
+
     // If mid-hide, smoothly reverse direction without unmapping
     if (this._state === 'hiding' && this._actor?.meta_window) {
       this._slideDown(this._actor, this._actor.meta_window, false);
@@ -165,10 +181,54 @@ export default class NeoguakeExtension extends Extension {
     if (!actor?.meta_window) {
       this._state = 'hidden';
       this._callDaemon('Withdraw');
+      this._restorePreviousFocus();
       return;
     }
 
     this._slideUp(actor);
+  }
+
+  adjustHeight(delta: number): void {
+    if (!this._settings) return;
+    const current = this._settings.get_int('terminal-height');
+    const next = Math.max(15, Math.min(100, current + delta));
+    if (next !== current) {
+      this._settings.set_int('terminal-height', next);
+    }
+  }
+
+  private _relayoutIfShown(): void {
+    if (this._state === 'shown' && this._actor?.meta_window) {
+      this._applyGeometry(this._actor.meta_window, this._computeLayout());
+    }
+  }
+
+  private _capturePreviousFocus(): void {
+    const focused = global.display.get_focus_window();
+    if (!focused || this._isNeoguakeWindow(focused)) return;
+
+    this._clearPreviousFocus();
+    this._previousFocus = focused;
+    this._previousFocusUnmanagedId = focused.connect('unmanaged', () => {
+      this._previousFocus = null;
+      this._previousFocusUnmanagedId = 0;
+    });
+  }
+
+  private _clearPreviousFocus(): void {
+    if (this._previousFocus && this._previousFocusUnmanagedId) {
+      this._previousFocus.disconnect(this._previousFocusUnmanagedId);
+    }
+    this._previousFocus = null;
+    this._previousFocusUnmanagedId = 0;
+  }
+
+  private _restorePreviousFocus(): void {
+    const prev = this._previousFocus;
+    this._clearPreviousFocus();
+    if (prev?.get_compositor_private()) {
+      prev.activate(global.get_current_time());
+    }
   }
 
   private _isNeoguakeWindow(win: Meta.Window): boolean {
@@ -313,6 +373,7 @@ export default class NeoguakeExtension extends Extension {
       this._detachClip();
       this._state = 'hidden';
       this._callDaemon('Withdraw');
+      this._restorePreviousFocus();
       return;
     }
 
@@ -327,6 +388,7 @@ export default class NeoguakeExtension extends Extension {
         this._detachClip();
         this._state = 'hidden';
         this._callDaemon('Withdraw');
+        this._restorePreviousFocus();
       },
     });
   }

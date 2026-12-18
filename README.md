@@ -5,7 +5,7 @@ A Wayland-native drop-down terminal for **GNOME 50/51** (Fedora 45+), built with
 ## Architecture
 
 1. **`neoguake-daemon`** (`org.neoguake.Daemon` / `org.neoguake.Terminal`): Single-instance Rust GTK4/Libadwaita/VTE4 daemon. Keeps all tabs, split panes, and running shells alive in the background, unmapping cleanly on Wayland when hidden so there are zero ghost windows in Overview or across stacked monitors.
-2. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `Super+\``), positions the window flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, and optionally hides on focus loss.
+2. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `Super+\``), docks the window flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, restores previous focus on hide, tracks monitor/workarea changes, and optionally hides on focus loss.
 3. **`neoguake`** (`neoguake-cli`): CLI controller over D-Bus.
 
 ## Dependencies (Fedora 45)
@@ -26,6 +26,26 @@ make enable
 
 *On Wayland, log out and back in once after a first-time extension install so GNOME Shell discovers the extension and its compiled GSettings schema.*
 
+## Configuration
+
+### Extension Settings
+Open **Extensions** (`gnome-extensions prefs neoguake@alanrsoares.me`) to configure:
+- Toggle shortcut
+- Terminal height (%)
+- Animation duration (ms)
+- Hide on focus loss
+
+### Terminal Config (`~/.config/neoguake/config`)
+Ghostty-style `key = value` file (live-reloadable with `Ctrl+Shift+,` or `neoguake reload`):
+
+```ini
+font = MesloLGS Nerd Font 13
+background-opacity = 0.92
+scrollback-lines = 10000
+unfocused-split-opacity = 0.72
+hide-mouse-while-typing = true
+```
+
 ## CLI Usage
 
 ```bash
@@ -36,6 +56,7 @@ neoguake run "htop"          # Run a command in the active pane
 neoguake new-tab             # Open a new tab (inherits CWD)
 neoguake split horizontal    # Split active pane side-by-side
 neoguake split vertical      # Split active pane top-to-bottom
+neoguake reload              # Reload ~/.config/neoguake/config live
 neoguake status              # Show extension, daemon, and visibility status
 neoguake quit                # Stop the background daemon
 ```
@@ -47,10 +68,17 @@ neoguake quit                # Stop the background daemon
 | `Super + \`` | Toggle dropdown (configurable in Extension Preferences) |
 | `Ctrl + Shift + T` | New tab (inherits current working directory) |
 | `Ctrl + Shift + W` | Close focused pane / tab |
+| `Ctrl + Shift + R` | Rename active tab |
 | `Ctrl + Shift + O` | Split horizontal (side-by-side) |
 | `Ctrl + Shift + E` | Split vertical (top-to-bottom) |
 | `Alt + Arrow` | Move focus between split panes |
 | `Ctrl + PageUp / PageDown` | Previous / next tab |
 | `Alt + 1..9` | Switch to tab N |
+| `Ctrl + Shift + F` | Inline scrollback search (`Enter` / `Shift+Enter` / `Esc`) |
+| `Ctrl + Shift + K` | Clear scrollback |
+| `Ctrl + Shift + Up / Down` | Shrink / grow dropdown height live (5% steps) |
+| `Ctrl + Shift + ,` | Reload `~/.config/neoguake/config` live |
+| `Ctrl + Click` | Open URL or OSC 8 hyperlink |
+| `Right Click` | Context menu |
 | `Ctrl + Shift + C / V` | Copy / Paste |
 | `Ctrl + + / - / 0` | Zoom in / out / reset |

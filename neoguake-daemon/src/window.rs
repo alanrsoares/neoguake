@@ -1,25 +1,37 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4::gdk::{Key, ModifierType};
+use gtk4::gdk::{Cursor, Key, ModifierType, Rectangle};
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 use vte4::Terminal;
 use vte4::prelude::*;
 
+use crate::config::Config;
 use crate::dbus_service::SplitDirection;
 use crate::theme;
+
+const PCRE2_CASELESS: u32 = 0x0000_0008;
+const PCRE2_MULTILINE: u32 = 0x0000_0400;
+const URL_PATTERN: &str = r#"(https?|ftp|file)://[^\s<>"'`\)\]]+"#;
 
 #[derive(Clone)]
 pub struct NeoguakeWindow {
     window: adw::ApplicationWindow,
     tab_view: adw::TabView,
+    search_bar: gtk4::SearchBar,
+    search_entry: gtk4::SearchEntry,
     active_terminal: Rc<RefCell<Option<Terminal>>>,
+    config: Rc<RefCell<Config>>,
 }
 
 impl NeoguakeWindow {
     pub fn new(app: &adw::Application) -> Self {
+        let config = Rc::new(RefCell::new(Config::load()));
+
         let tab_view = adw::TabView::new();
         tab_view.set_vexpand(true);
         tab_view.set_hexpand(true);
@@ -34,9 +46,48 @@ impl NeoguakeWindow {
         new_tab_btn.set_tooltip_text(Some("New Tab (Ctrl+Shift+T)"));
         tab_bar.set_end_action_widget(Some(&new_tab_btn));
 
+        // Floating inline search overlay (Ghostty / modern terminal style)
+        let search_entry = gtk4::SearchEntry::new();
+        search_entry.set_placeholder_text(Some("Search scrollback…"));
+        search_entry.set_width_chars(28);
+
+        let prev_btn = gtk4::Button::from_icon_name("go-up-symbolic");
+        prev_btn.add_css_class("flat");
+        prev_btn.set_tooltip_text(Some("Previous Match (Enter)"));
+
+        let next_btn = gtk4::Button::from_icon_name("go-down-symbolic");
+        next_btn.add_css_class("flat");
+        next_btn.set_tooltip_text(Some("Next Match (Shift+Enter)"));
+
+        let close_search_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        close_search_btn.add_css_class("flat");
+        close_search_btn.set_tooltip_text(Some("Close Search (Escape)"));
+
+        let search_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        search_box.add_css_class("neoguake-search-box");
+        search_box.append(&search_entry);
+        search_box.append(&prev_btn);
+        search_box.append(&next_btn);
+        search_box.append(&close_search_btn);
+
+        let search_bar = gtk4::SearchBar::builder()
+            .child(&search_box)
+            .search_mode_enabled(false)
+            .show_close_button(false)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::Start)
+            .build();
+        search_bar.connect_entry(&search_entry);
+
+        let overlay = gtk4::Overlay::new();
+        overlay.set_vexpand(true);
+        overlay.set_hexpand(true);
+        overlay.set_child(Some(&tab_view));
+        overlay.add_overlay(&search_bar);
+
         let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         main_box.append(&tab_bar);
-        main_box.append(&tab_view);
+        main_box.append(&overlay);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -57,8 +108,14 @@ impl NeoguakeWindow {
         let this = Self {
             window,
             tab_view,
+            search_bar,
+            search_entry,
             active_terminal: Rc::new(RefCell::new(None)),
+            config,
         };
+
+        this.install_actions();
+        this.wire_search(&prev_btn, &next_btn, &close_search_btn);
 
         // Wire the "+" button in the tab bar
         {
@@ -76,6 +133,7 @@ impl NeoguakeWindow {
                     && let Some(term) = find_first_terminal(&page.child())
                 {
                     *win.active_terminal.borrow_mut() = Some(term.clone());
+                    win.update_split_dimming();
                     term.grab_focus();
                 }
             });
@@ -109,11 +167,27 @@ impl NeoguakeWindow {
     }
 
     pub fn withdraw(&self) {
+        self.search_bar.set_search_mode(false);
         self.window.set_visible(false);
     }
 
     pub fn is_visible(&self) -> bool {
         self.window.is_visible()
+    }
+
+    pub fn reload_config(&self) {
+        let new_cfg = Config::load();
+        *self.config.borrow_mut() = new_cfg.clone();
+
+        for i in 0..self.tab_view.n_pages() {
+            let page = self.tab_view.nth_page(i);
+            let mut terms = Vec::new();
+            collect_terminals(&page.child(), &mut terms);
+            for term in terms {
+                theme::configure_terminal(&term, &new_cfg);
+            }
+        }
+        self.update_split_dimming();
     }
 
     pub fn create_tab(&self, cwd: Option<&str>) {
@@ -131,12 +205,16 @@ impl NeoguakeWindow {
         let page = self.tab_view.append(&container);
         page.set_title("Terminal");
 
-        // Keep tab title synced with the terminal's OSC title
+        // Keep tab title synced with the terminal's OSC title (unless manually pinned)
         let page_weak = page.downgrade();
-        terminal.connect_window_title_changed(move |t| {
+        terminal.connect_termprop_changed(Some("xterm.title"), move |t, _| {
             if let Some(page) = page_weak.upgrade() {
+                if page.keyword().is_some_and(|k| k == "pinned") {
+                    return;
+                }
                 let title = t
-                    .window_title()
+                    .termprop_string("xterm.title")
+                    .0
                     .map(|s| s.to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "Terminal".to_string());
@@ -146,6 +224,7 @@ impl NeoguakeWindow {
 
         self.tab_view.set_selected_page(&page);
         *self.active_terminal.borrow_mut() = Some(terminal.clone());
+        self.update_split_dimming();
         terminal.grab_focus();
     }
 
@@ -209,6 +288,7 @@ impl NeoguakeWindow {
         });
 
         *self.active_terminal.borrow_mut() = Some(new_term.clone());
+        self.update_split_dimming();
         new_term.grab_focus();
     }
 
@@ -244,6 +324,7 @@ impl NeoguakeWindow {
                 }
                 if let Some(next_term) = find_first_terminal(&sibling) {
                     *self.active_terminal.borrow_mut() = Some(next_term.clone());
+                    self.update_split_dimming();
                     next_term.grab_focus();
                 }
             }
@@ -268,24 +349,111 @@ impl NeoguakeWindow {
         terminal.set_vexpand(true);
         terminal.set_hexpand(true);
         terminal.add_css_class("neoguake-terminal");
-        theme::configure_terminal(&terminal);
 
-        // Track focus so splits/shortcuts always act on the right pane
-        let focus_ctrl = gtk4::EventControllerFocus::new();
-        let active_ref = self.active_terminal.clone();
-        let term_weak = terminal.downgrade();
-        focus_ctrl.connect_enter(move |_| {
-            if let Some(t) = term_weak.upgrade() {
-                *active_ref.borrow_mut() = Some(t);
-            }
-        });
-        terminal.add_controller(focus_ctrl);
+        {
+            let cfg = self.config.borrow();
+            theme::configure_terminal(&terminal, &cfg);
+        }
+
+        // Register clickable URL matcher
+        if let Ok(regex) = vte4::Regex::for_match(URL_PATTERN, PCRE2_MULTILINE) {
+            let tag = terminal.match_add_regex(&regex, 0);
+            terminal.match_set_cursor_name(tag, "pointer");
+        }
+
+        // Track focus so splits/shortcuts and unfocused-split dimming stay in sync
+        {
+            let focus_ctrl = gtk4::EventControllerFocus::new();
+            let win = self.clone();
+            let term_weak = terminal.downgrade();
+            focus_ctrl.connect_enter(move |_| {
+                if let Some(t) = term_weak.upgrade() {
+                    *win.active_terminal.borrow_mut() = Some(t);
+                    win.update_split_dimming();
+                }
+            });
+            terminal.add_controller(focus_ctrl);
+        }
+
+        // Hide mouse cursor while typing, restore on pointer motion (Ghostty style)
+        {
+            let key_hide = gtk4::EventControllerKey::new();
+            let cfg_ref = self.config.clone();
+            let term_weak = terminal.downgrade();
+            key_hide.connect_key_pressed(move |_, _, _, _| {
+                if cfg_ref.borrow().hide_mouse_while_typing
+                    && let Some(t) = term_weak.upgrade()
+                    && let Some(blank) = Cursor::from_name("none", None)
+                {
+                    t.set_cursor(Some(&blank));
+                }
+                glib::Propagation::Proceed
+            });
+            terminal.add_controller(key_hide);
+
+            let motion_ctrl = gtk4::EventControllerMotion::new();
+            let term_weak = terminal.downgrade();
+            motion_ctrl.connect_motion(move |_, _, _| {
+                if let Some(t) = term_weak.upgrade() {
+                    t.set_cursor(None);
+                }
+            });
+            terminal.add_controller(motion_ctrl);
+        }
+
+        // Ctrl+Click to open OSC 8 hyperlinks or matched URLs
+        {
+            let click = gtk4::GestureClick::new();
+            click.set_button(1);
+            click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let term_weak = terminal.downgrade();
+            click.connect_pressed(move |gesture, _n, x, y| {
+                let state = gesture.current_event_state();
+                if !state.contains(ModifierType::CONTROL_MASK) {
+                    return;
+                }
+                let Some(t) = term_weak.upgrade() else {
+                    return;
+                };
+                let uri = t
+                    .check_hyperlink_at(x, y)
+                    .map(|s| s.to_string())
+                    .or_else(|| t.check_match_at(x, y).0.map(|s| s.to_string()));
+                if let Some(uri) = uri {
+                    if let Err(err) =
+                        gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
+                    {
+                        eprintln!("Neoguake: failed to open URI '{uri}': {err}");
+                    }
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                }
+            });
+            terminal.add_controller(click);
+        }
+
+        // Right-click context menu
+        {
+            let right_click = gtk4::GestureClick::new();
+            right_click.set_button(3);
+            let term_weak = terminal.downgrade();
+            right_click.connect_pressed(move |gesture, _n, x, y| {
+                let Some(t) = term_weak.upgrade() else {
+                    return;
+                };
+                t.grab_focus();
+                show_context_menu(&t, x, y);
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+            });
+            terminal.add_controller(right_click);
+        }
 
         // Close pane/tab when child shell exits
-        let win_clone = self.clone();
-        terminal.connect_child_exited(move |term, _status| {
-            win_clone.close_terminal(term);
-        });
+        {
+            let win_clone = self.clone();
+            terminal.connect_child_exited(move |term, _status| {
+                win_clone.close_terminal(term);
+            });
+        }
 
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         let env: Vec<String> = std::env::vars()
@@ -303,7 +471,7 @@ impl NeoguakeWindow {
             glib::SpawnFlags::DEFAULT,
             || {},
             -1,
-            None::<&gtk4::gio::Cancellable>,
+            None::<&gio::Cancellable>,
             |res| {
                 if let Err(err) = res {
                     eprintln!("Neoguake: failed to spawn shell: {err}");
@@ -312,6 +480,222 @@ impl NeoguakeWindow {
         );
 
         terminal
+    }
+
+    fn update_split_dimming(&self) {
+        let Some(page) = self.tab_view.selected_page() else {
+            return;
+        };
+        let mut terms = Vec::new();
+        collect_terminals(&page.child(), &mut terms);
+
+        if terms.len() <= 1 {
+            for t in terms {
+                t.set_opacity(1.0);
+            }
+            return;
+        }
+
+        let focused = self.focused_terminal();
+        let dim = self.config.borrow().unfocused_split_opacity;
+        for t in terms {
+            let is_focused = focused.as_ref().is_some_and(|f| f == &t);
+            t.set_opacity(if is_focused { 1.0 } else { dim });
+        }
+    }
+
+    fn install_actions(&self) {
+        let group = gio::SimpleActionGroup::new();
+
+        let add = |name: &str, f: Box<dyn Fn()>| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(move |_, _| f());
+            group.add_action(&action);
+        };
+
+        let win = self.clone();
+        add(
+            "copy",
+            Box::new(move || {
+                if let Some(t) = win.focused_terminal() {
+                    t.copy_clipboard_format(vte4::Format::Text);
+                }
+            }),
+        );
+
+        let win = self.clone();
+        add(
+            "paste",
+            Box::new(move || {
+                if let Some(t) = win.focused_terminal() {
+                    t.paste_clipboard();
+                }
+            }),
+        );
+
+        let win = self.clone();
+        add(
+            "split-horizontal",
+            Box::new(move || win.split(SplitDirection::Horizontal)),
+        );
+
+        let win = self.clone();
+        add(
+            "split-vertical",
+            Box::new(move || win.split(SplitDirection::Vertical)),
+        );
+
+        let win = self.clone();
+        add("new-tab", Box::new(move || win.create_tab(None)));
+
+        let win = self.clone();
+        add(
+            "clear",
+            Box::new(move || {
+                if let Some(t) = win.focused_terminal() {
+                    t.reset(true, true);
+                }
+            }),
+        );
+
+        let win = self.clone();
+        add("search", Box::new(move || win.open_search()));
+
+        let win = self.clone();
+        add("rename-tab", Box::new(move || win.open_rename_dialog()));
+
+        self.window.insert_action_group("term", Some(&group));
+    }
+
+    fn wire_search(
+        &self,
+        prev_btn: &gtk4::Button,
+        next_btn: &gtk4::Button,
+        close_btn: &gtk4::Button,
+    ) {
+        let win = self.clone();
+        self.search_entry.connect_search_changed(move |entry| {
+            win.apply_search_query(&entry.text());
+        });
+
+        let win = self.clone();
+        self.search_entry.connect_activate(move |_| {
+            if let Some(t) = win.focused_terminal() {
+                t.search_find_previous();
+            }
+        });
+
+        let win = self.clone();
+        prev_btn.connect_clicked(move |_| {
+            if let Some(t) = win.focused_terminal() {
+                t.search_find_previous();
+            }
+        });
+
+        let win = self.clone();
+        next_btn.connect_clicked(move |_| {
+            if let Some(t) = win.focused_terminal() {
+                t.search_find_next();
+            }
+        });
+
+        let win = self.clone();
+        close_btn.connect_clicked(move |_| {
+            win.close_search();
+        });
+
+        // Shift+Enter -> next match, Escape -> close search bar
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let win = self.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if key == Key::Escape {
+                win.close_search();
+                return glib::Propagation::Stop;
+            }
+            if (key == Key::Return || key == Key::KP_Enter)
+                && mods.contains(ModifierType::SHIFT_MASK)
+            {
+                if let Some(t) = win.focused_terminal() {
+                    t.search_find_next();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.search_entry.add_controller(key_ctrl);
+    }
+
+    fn open_search(&self) {
+        self.search_bar.set_search_mode(true);
+        self.search_entry.grab_focus();
+        self.search_entry.select_region(0, -1);
+    }
+
+    fn close_search(&self) {
+        self.search_bar.set_search_mode(false);
+        if let Some(t) = self.focused_terminal() {
+            t.search_set_regex(None, 0);
+            t.grab_focus();
+        }
+    }
+
+    fn apply_search_query(&self, query: &str) {
+        let Some(t) = self.focused_terminal() else {
+            return;
+        };
+        if query.is_empty() {
+            t.search_set_regex(None, 0);
+            return;
+        }
+        let escaped = glib::Regex::escape_string(query);
+        if let Ok(re) = vte4::Regex::for_search(&escaped, PCRE2_MULTILINE | PCRE2_CASELESS) {
+            t.search_set_regex(Some(&re), 0);
+            t.search_set_wrap_around(true);
+            t.search_find_previous();
+        }
+    }
+
+    fn open_rename_dialog(&self) {
+        let Some(page) = self.tab_view.selected_page() else {
+            return;
+        };
+        let entry = gtk4::Entry::builder()
+            .text(page.title())
+            .activates_default(true)
+            .build();
+
+        let dialog = adw::AlertDialog::builder()
+            .heading("Rename Tab")
+            .extra_child(&entry)
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("rename", "Rename");
+        dialog.set_default_response(Some("rename"));
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+
+        let page_weak = page.downgrade();
+        let entry_ref = entry.clone();
+        let win = self.clone();
+        dialog.connect_response(None, move |_, resp| {
+            if resp == "rename"
+                && let Some(p) = page_weak.upgrade()
+            {
+                let text = entry_ref.text().trim().to_string();
+                if text.is_empty() {
+                    p.set_keyword("");
+                } else {
+                    p.set_title(&text);
+                    p.set_keyword("pinned");
+                }
+            }
+            if let Some(t) = win.focused_terminal() {
+                t.grab_focus();
+            }
+        });
+
+        dialog.present(Some(&self.window));
+        entry.grab_focus();
+        entry.select_region(0, -1);
     }
 
     fn focused_terminal(&self) -> Option<Terminal> {
@@ -379,6 +763,32 @@ impl NeoguakeWindow {
                     }
                     Key::E | Key::e => {
                         win.split(SplitDirection::Vertical);
+                        return glib::Propagation::Stop;
+                    }
+                    Key::F | Key::f => {
+                        win.open_search();
+                        return glib::Propagation::Stop;
+                    }
+                    Key::K | Key::k => {
+                        if let Some(t) = win.focused_terminal() {
+                            t.reset(true, true);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    Key::R | Key::r => {
+                        win.open_rename_dialog();
+                        return glib::Propagation::Stop;
+                    }
+                    Key::comma | Key::less => {
+                        win.reload_config();
+                        return glib::Propagation::Stop;
+                    }
+                    Key::Up => {
+                        adjust_shell_height(-5);
+                        return glib::Propagation::Stop;
+                    }
+                    Key::Down => {
+                        adjust_shell_height(5);
                         return glib::Propagation::Stop;
                     }
                     _ => {}
@@ -462,6 +872,59 @@ impl NeoguakeWindow {
     }
 }
 
+fn show_context_menu(terminal: &Terminal, x: f64, y: f64) {
+    let menu = gio::Menu::new();
+
+    let clip_section = gio::Menu::new();
+    clip_section.append(Some("Copy"), Some("term.copy"));
+    clip_section.append(Some("Paste"), Some("term.paste"));
+    menu.append_section(None, &clip_section);
+
+    let split_section = gio::Menu::new();
+    split_section.append(Some("Split Horizontal"), Some("term.split-horizontal"));
+    split_section.append(Some("Split Vertical"), Some("term.split-vertical"));
+    split_section.append(Some("New Tab"), Some("term.new-tab"));
+    split_section.append(Some("Rename Tab…"), Some("term.rename-tab"));
+    menu.append_section(None, &split_section);
+
+    let util_section = gio::Menu::new();
+    util_section.append(Some("Search Scrollback"), Some("term.search"));
+    util_section.append(Some("Clear Scrollback"), Some("term.clear"));
+    menu.append_section(None, &util_section);
+
+    let popover = gtk4::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(terminal);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        p.unparent();
+    });
+    popover.popup();
+}
+
+fn adjust_shell_height(delta: i32) {
+    gio::bus_get(
+        gio::BusType::Session,
+        None::<&gio::Cancellable>,
+        move |res| {
+            if let Ok(conn) = res {
+                conn.call(
+                    Some("org.neoguake.Shell"),
+                    "/org/neoguake/Shell",
+                    "org.neoguake.Shell",
+                    "AdjustHeight",
+                    Some(&(delta,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    2000,
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            }
+        },
+    );
+}
+
 fn digit_key_index(key: Key) -> Option<i32> {
     match key {
         Key::_1 => Some(0),
@@ -478,7 +941,7 @@ fn digit_key_index(key: Key) -> Option<i32> {
 }
 
 fn terminal_cwd(terminal: &Terminal) -> Option<String> {
-    let uri = terminal.current_directory_uri()?;
+    let uri = terminal.termprop_string("vte.cwd").0?;
     glib::filename_from_uri(&uri)
         .ok()
         .and_then(|(path, _)| path.to_str().map(ToString::to_string))
@@ -496,4 +959,16 @@ fn find_first_terminal(widget: &gtk4::Widget) -> Option<Terminal> {
         child = c.next_sibling();
     }
     None
+}
+
+fn collect_terminals(widget: &gtk4::Widget, out: &mut Vec<Terminal>) {
+    if let Some(term) = widget.downcast_ref::<Terminal>() {
+        out.push(term.clone());
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        collect_terminals(&c, out);
+        child = c.next_sibling();
+    }
 }
