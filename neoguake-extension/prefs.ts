@@ -5,7 +5,7 @@ import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-const DEFAULT_SHORTCUT = '<Super>grave';
+const DEFAULT_SHORTCUT = 'F12';
 const BACKEND_IDS = ['ghostty', 'vte4'] as const;
 
 export default class NeoguakePreferences extends ExtensionPreferences {
@@ -120,6 +120,7 @@ export default class NeoguakePreferences extends ExtensionPreferences {
     dialog.set_close_response('cancel');
 
     const keyController = new Gtk.EventControllerKey();
+    keyController.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
     keyController.connect(
       'key-pressed',
       (

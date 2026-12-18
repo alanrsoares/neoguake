@@ -162,7 +162,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Status => {
             let shell_active = name_has_owner(&conn, SHELL_BUS).await;
             let daemon_active = name_has_owner(&conn, DAEMON_BUS).await;
-            let visible = if daemon_active {
+            let visible = if shell_active {
+                conn.call_method(Some(SHELL_BUS), SHELL_PATH, Some(SHELL_BUS), "IsVisible", &())
+                    .await
+                    .ok()
+                    .and_then(|r| r.body().deserialize::<bool>().ok())
+                    .unwrap_or(false)
+            } else if daemon_active {
                 conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "IsVisible", &())
                     .await
                     .ok()

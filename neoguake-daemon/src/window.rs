@@ -38,13 +38,33 @@ impl NeoguakeWindow {
 
         let tab_bar = adw::TabBar::new();
         tab_bar.set_view(Some(&tab_view));
-        tab_bar.set_autohide(true);
+        tab_bar.set_autohide(false);
         tab_bar.set_expand_tabs(false);
 
         let new_tab_btn = gtk4::Button::from_icon_name("tab-new-symbolic");
         new_tab_btn.add_css_class("flat");
         new_tab_btn.set_tooltip_text(Some("New Tab (Ctrl+Shift+T)"));
-        tab_bar.set_end_action_widget(Some(&new_tab_btn));
+
+        let split_btn = gtk4::Button::from_icon_name("view-dual-symbolic");
+        split_btn.add_css_class("flat");
+        split_btn.set_action_name(Some("term.split-horizontal"));
+        split_btn.set_tooltip_text(Some("Split Horizontal (Ctrl+Shift+O)"));
+
+        let search_btn = gtk4::Button::from_icon_name("system-search-symbolic");
+        search_btn.add_css_class("flat");
+        search_btn.set_action_name(Some("term.search"));
+        search_btn.set_tooltip_text(Some("Search Scrollback (Ctrl+Shift+F)"));
+
+        let hide_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        hide_btn.add_css_class("flat");
+        hide_btn.set_tooltip_text(Some("Hide Neoguake"));
+
+        let controls_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        controls_box.append(&new_tab_btn);
+        controls_box.append(&split_btn);
+        controls_box.append(&search_btn);
+        controls_box.append(&hide_btn);
+        tab_bar.set_end_action_widget(Some(&controls_box));
 
         // Floating inline search overlay (Ghostty / modern terminal style)
         let search_entry = gtk4::SearchEntry::new();
@@ -117,11 +137,17 @@ impl NeoguakeWindow {
         this.install_actions();
         this.wire_search(&prev_btn, &next_btn, &close_search_btn);
 
-        // Wire the "+" button in the tab bar
+        // Wire the "+" and hide buttons in the tab bar
         {
             let win = this.clone();
             new_tab_btn.connect_clicked(move |_| {
                 win.create_tab(None);
+            });
+        }
+        {
+            let win = this.clone();
+            hide_btn.connect_clicked(move |_| {
+                win.withdraw();
             });
         }
 

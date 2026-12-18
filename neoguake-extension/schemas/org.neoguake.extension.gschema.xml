@@ -11,7 +11,7 @@
       <description>Terminal engine to dock: 'ghostty' (GPU-accelerated Ghostty) or 'vte4' (built-in Rust/VTE4 daemon).</description>
     </key>
     <key name="toggle-shortcut" type="as">
-      <default>['&lt;Super&gt;grave']</default>
+      <default>['F12']</default>
       <summary>Toggle hotkey</summary>
       <description>Global keybinding to show or hide the Neoguake terminal.</description>
     </key>

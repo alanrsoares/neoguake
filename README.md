@@ -4,8 +4,8 @@ A Wayland-native drop-down terminal for **GNOME 50/51** (Fedora 45+), built with
 
 ## Architecture
 
-1. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `Super+\``), docks the terminal flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, restores previous focus on hide, tracks monitor/workarea changes, and supports **two backends** (selectable in Extension Preferences):
-   - **Ghostty (default when installed)**: Drives a dedicated GPU-accelerated Ghostty 1.4+ window (`--class=org.neoguake.Ghostty`, borderless, Catppuccin Mocha, `MesloLGS Nerd Font 13`, OpenGL renderer, Kitty graphics, ligatures) — solving Ghostty's missing `quick-terminal` support on GNOME Wayland! Customize overrides in `~/.config/neoguake/ghostty.conf`.
+1. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 51 extension that binds the global hotkey (default `F12`), adds a top-bar tray indicator, docks the terminal flush under the top panel on the active monitor, clips & animates slide-down/slide-up via Clutter, restores previous focus on hide, tracks monitor/workarea changes, and supports **two backends** (selectable in Extension Preferences):
+   - **Ghostty (default when installed)**: Drives a dedicated GPU-accelerated Ghostty 1.4+ window (`--class=org.neoguake.Ghostty`, compact tabbed headerbar, Catppuccin Mocha, `MesloLGS Nerd Font 13`, OpenGL renderer, Kitty graphics, ligatures) — solving Ghostty's missing `quick-terminal` support on GNOME Wayland! Customize overrides in `~/.config/neoguake/ghostty.conf`.
    - **Neoguake Daemon (`vte4`)**: Built-in single-instance Rust GTK4/Libadwaita/VTE4 daemon (`org.neoguake.Daemon` / `org.neoguake.Terminal`) with full D-Bus scripting (`run`, `new-tab`, `split`, `reload`).
 2. **`neoguake`** (`neoguake-cli`): CLI controller over D-Bus.
 
@@ -66,7 +66,7 @@ neoguake quit                # Stop the background daemon
 
 | Shortcut | Action |
 |---|---|
-| `Super + \`` | Toggle dropdown (configurable in Extension Preferences) |
+| `F12` | Toggle dropdown (configurable in Extension Preferences) |
 | `Ctrl + Shift + T` | New tab (inherits current working directory) |
 | `Ctrl + Shift + W` | Close focused pane / tab |
 | `Ctrl + Shift + R` | Rename active tab |

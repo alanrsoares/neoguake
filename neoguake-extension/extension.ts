@@ -7,6 +7,7 @@ import Shell from 'gi://Shell';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import { NeoguakeIndicator } from './indicator.js';
 import { ShellDBus } from './shell-dbus.js';
 
 declare const global: Shell.Global;
@@ -30,6 +31,7 @@ interface Layout {
 export default class NeoguakeExtension extends Extension {
   private _settings: Gio.Settings | null = null;
   private _shellDBus = new ShellDBus();
+  private _indicator = new NeoguakeIndicator();
 
   private _state: VisibilityState = 'hidden';
   private _actor: Meta.WindowActor | null = null;
@@ -44,6 +46,7 @@ export default class NeoguakeExtension extends Extension {
   private _workareasSignalId = 0;
   private _heightChangedId = 0;
   private _backendChangedId = 0;
+  private _showTimeoutId = 0;
 
   enable(): void {
     const settings = this.getSettings('org.neoguake.extension');
@@ -65,6 +68,12 @@ export default class NeoguakeExtension extends Extension {
       hide: () => this.hide(),
       isVisible: () => this._state === 'shown' || this._state === 'showing',
       adjustHeight: (delta: number) => this.adjustHeight(delta),
+    });
+
+    this._indicator.enable(settings, {
+      toggle: () => this.toggle(),
+      isVisible: () => this._state === 'shown' || this._state === 'showing',
+      openPreferences: () => this.openPreferences(),
     });
 
     // Intercept the Neoguake window the instant Mutter maps its actor
@@ -118,6 +127,7 @@ export default class NeoguakeExtension extends Extension {
 
   disable(): void {
     Main.wm.removeKeybinding('toggle-shortcut');
+    this._indicator.disable();
     this._shellDBus.disable();
 
     if (this._mapSignalId) {
@@ -141,6 +151,7 @@ export default class NeoguakeExtension extends Extension {
       this._backendChangedId = 0;
     }
 
+    this._clearShowTimeout();
     this._clearPreviousFocus();
     this._detachClip();
     if (this._actor) {
@@ -187,11 +198,13 @@ export default class NeoguakeExtension extends Extension {
       this._showGhostty();
     } else {
       this._state = 'showing';
+      this._armShowTimeout();
       this._callDaemon('Present');
     }
   }
 
   hide(): void {
+    this._clearShowTimeout();
     if (this._state === 'hidden' || this._state === 'hiding') {
       return;
     }
@@ -239,8 +252,8 @@ export default class NeoguakeExtension extends Extension {
     if (existing?.meta_window) {
       this._attachActor(existing);
       const win = existing.meta_window;
-      Main.wm.skipNextEffect(existing);
       if (win.minimized) {
+        Main.wm.skipNextEffect(existing);
         win.unminimize();
       }
       existing.show();
@@ -252,18 +265,23 @@ export default class NeoguakeExtension extends Extension {
     if (!bin) {
       console.error('Neoguake: ghostty binary not found, falling back to VTE4 daemon');
       this._state = 'showing';
+      this._armShowTimeout();
       this._callDaemon('Present');
       return;
     }
 
+    const ghosttyConfig = `${GLib.get_home_dir()}/.config/neoguake/ghostty.conf`;
+
     this._state = 'showing';
+    this._armShowTimeout();
     try {
-      Gio.Subprocess.new(
+      const proc = Gio.Subprocess.new(
         [
           bin,
           `--class=${GHOSTTY_APP_ID}`,
-          '--window-decoration=none',
-          '--gtk-titlebar=false',
+          '--window-decoration=auto',
+          '--gtk-titlebar=true',
+          '--gtk-titlebar-style=tabs',
           '--gtk-single-instance=true',
           '--quit-after-last-window-closed=false',
           '--theme=Catppuccin Mocha',
@@ -274,13 +292,43 @@ export default class NeoguakeExtension extends Extension {
           '--mouse-hide-while-typing=true',
           '--window-padding-x=10',
           '--window-padding-y=6',
-          '--config-file=?~/.config/neoguake/ghostty.conf',
+          `--config-file=?${ghosttyConfig}`,
         ],
         Gio.SubprocessFlags.NONE,
       );
+      proc.wait_async(null, (subprocess, res) => {
+        try {
+          subprocess?.wait_finish(res);
+        } catch {
+          // Ignore wait errors
+        }
+        if (this._state === 'showing' && !this._actor) {
+          this._clearShowTimeout();
+          this._state = 'hidden';
+        }
+      });
     } catch (err) {
       console.error('Neoguake: failed to spawn ghostty:', err);
+      this._clearShowTimeout();
       this._state = 'hidden';
+    }
+  }
+
+  private _armShowTimeout(): void {
+    this._clearShowTimeout();
+    this._showTimeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+      this._showTimeoutId = 0;
+      if (this._state === 'showing' && !this._actor) {
+        this._state = 'hidden';
+      }
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+
+  private _clearShowTimeout(): void {
+    if (this._showTimeoutId) {
+      GLib.Source.remove(this._showTimeoutId);
+      this._showTimeoutId = 0;
     }
   }
 
@@ -290,8 +338,12 @@ export default class NeoguakeExtension extends Extension {
 
     const win = actor.meta_window;
     if (win && this._isGhosttyWindow(win)) {
-      Main.wm.skipNextEffect(actor);
-      win.minimize();
+      win.show_in_window_list();
+      if (win.can_minimize()) {
+        Main.wm.skipNextEffect(actor);
+        win.minimize();
+      }
+      win.hide_from_window_list();
       actor.hide();
     } else {
       this._callDaemon('Withdraw');
@@ -310,6 +362,7 @@ export default class NeoguakeExtension extends Extension {
     const focused = global.display.get_focus_window();
     if (!focused || this._isNeoguakeWindow(focused)) return;
 
+    this._clearShowTimeout();
     this._clearPreviousFocus();
     this._previousFocus = focused;
     this._previousFocusUnmanagedId = focused.connect('unmanaged', () => {
@@ -328,6 +381,7 @@ export default class NeoguakeExtension extends Extension {
 
   private _restorePreviousFocus(): void {
     const prev = this._previousFocus;
+    this._clearShowTimeout();
     this._clearPreviousFocus();
     if (prev?.get_compositor_private()) {
       prev.activate(global.get_current_time());
@@ -433,6 +487,7 @@ export default class NeoguakeExtension extends Extension {
   }
 
   private _onNeoguakeMapped(actor: Meta.WindowActor, win: Meta.Window): void {
+    this._clearShowTimeout();
     this._attachActor(actor);
 
     // Cancel GNOME Shell's default window-open zoom/fade transition
@@ -520,6 +575,7 @@ export default class NeoguakeExtension extends Extension {
         } catch (err) {
           console.error(`Neoguake: D-Bus call ${method} failed:`, err);
           if (method === 'Present') {
+            this._clearShowTimeout();
             this._state = 'hidden';
           }
         }
