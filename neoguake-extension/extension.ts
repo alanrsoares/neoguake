@@ -94,8 +94,6 @@ export default class NeoguakeExtension extends Extension {
 
       const focused = global.display.get_focus_window();
       if (focused && !this._isNeoguakeWindow(focused)) {
-        // The user picked another window on purpose; don't steal focus back on hide.
-        this._clearPreviousFocus();
         this.hide();
       }
     });
@@ -174,21 +172,6 @@ export default class NeoguakeExtension extends Extension {
   }
 
   toggle(): void {
-    const win = this._actor?.meta_window;
-    if (this._state === 'shown' && win) {
-      // Visible on another monitor: follow the pointer instead of hiding.
-      if (win.get_monitor() !== global.display.get_current_monitor()) {
-        this._applyGeometry(win, this._computeLayout());
-        win.activate(global.get_current_time());
-        return;
-      }
-      // Visible but unfocused: focus it instead of hiding.
-      if (!win.has_focus()) {
-        win.activate(global.get_current_time());
-        return;
-      }
-    }
-
     if (this._state === 'shown' || this._state === 'showing') {
       this.hide();
     } else {
@@ -400,9 +383,7 @@ export default class NeoguakeExtension extends Extension {
     const prev = this._previousFocus;
     this._clearShowTimeout();
     this._clearPreviousFocus();
-    // Activating a window on another workspace would switch workspaces under the user.
-    const activeWs = global.workspace_manager.get_active_workspace();
-    if (prev?.get_compositor_private() && prev.located_on_workspace(activeWs)) {
+    if (prev?.get_compositor_private()) {
       prev.activate(global.get_current_time());
     }
   }
