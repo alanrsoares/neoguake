@@ -1,0 +1,7 @@
+{
+  "uuid": "neoguake@alanrsoares.me",
+  "name": "Neoguake Dropdown Helper",
+  "description": "Wayland-native drop-down positioning, slide animation, and global hotkey helper for Neoguake",
+  "shell-version": ["50", "51"],
+  "url": "https://github.com/alanrsoares/neoguake"
+}

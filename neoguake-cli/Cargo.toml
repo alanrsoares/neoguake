@@ -1,0 +1,14 @@
+[package]
+name = "neoguake-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "neoguake"
+path = "src/main.rs"
+
+[dependencies]
+zbus.workspace = true
+tokio.workspace = true
+clap = { version = "4.5", features = ["derive"] }

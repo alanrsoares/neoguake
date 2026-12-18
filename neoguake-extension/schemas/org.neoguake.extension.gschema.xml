@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.neoguake.extension" path="/org/neoguake/extension/">
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;grave']</default>
+      <summary>Toggle hotkey</summary>
+      <description>Global keybinding to show or hide the Neoguake terminal.</description>
+    </key>
+    <key name="terminal-height" type="i">
+      <range min="15" max="100"/>
+      <default>45</default>
+      <summary>Height percentage</summary>
+      <description>Height of the terminal as a percentage of the monitor work area.</description>
+    </key>
+    <key name="animation-duration" type="i">
+      <range min="0" max="600"/>
+      <default>180</default>
+      <summary>Animation duration</summary>
+      <description>Duration of the slide down/up animation in milliseconds.</description>
+    </key>
+    <key name="hide-on-focus-loss" type="b">
+      <default>false</default>
+      <summary>Hide on focus loss</summary>
+      <description>Automatically hide Neoguake when another window is focused.</description>
+    </key>
+  </schema>
+</schemalist>

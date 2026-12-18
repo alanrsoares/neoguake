@@ -1,0 +1,4 @@
+/target
+neoguake-extension/node_modules
+neoguake-extension/dist
+neoguake-extension/package-lock.json
