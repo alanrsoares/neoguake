@@ -182,11 +182,6 @@ export default class NeoguakeExtension extends Extension {
         win.activate(global.get_current_time());
         return;
       }
-      // Visible but unfocused: focus it instead of hiding.
-      if (!win.has_focus()) {
-        win.activate(global.get_current_time());
-        return;
-      }
     }
 
     if (this._state === 'shown' || this._state === 'showing') {
