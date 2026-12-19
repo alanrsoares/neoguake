@@ -9,6 +9,9 @@ const SHELL_DBUS_XML = `
     <method name="IsVisible">
       <arg name="visible" type="b" direction="out"/>
     </method>
+    <method name="GetBackend">
+      <arg name="backend" type="s" direction="out"/>
+    </method>
     <method name="AdjustHeight">
       <arg name="delta" type="i" direction="in"/>
     </method>
@@ -20,6 +23,7 @@ export interface ShellDBusHandlers {
   show(): void;
   hide(): void;
   isVisible(): boolean;
+  getBackend(): string;
   adjustHeight(delta: number): void;
 }
 
@@ -33,6 +37,7 @@ export class ShellDBus {
       Show: () => handlers.show(),
       Hide: () => handlers.hide(),
       IsVisible: () => handlers.isVisible(),
+      GetBackend: () => handlers.getBackend(),
       AdjustHeight: (delta: number) => handlers.adjustHeight(delta),
     });
 

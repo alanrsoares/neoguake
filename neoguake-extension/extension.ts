@@ -47,6 +47,8 @@ export default class NeoguakeExtension extends Extension {
   private _heightChangedId = 0;
   private _backendChangedId = 0;
   private _showTimeoutId = 0;
+  private _showCancelled = false;
+  private _transitionSeq = 0;
 
   enable(): void {
     const settings = this.getSettings('org.neoguake.extension');
@@ -67,6 +69,7 @@ export default class NeoguakeExtension extends Extension {
       show: () => this.show(),
       hide: () => this.hide(),
       isVisible: () => this._state === 'shown' || this._state === 'showing',
+      getBackend: () => this._backend(),
       adjustHeight: (delta: number) => this.adjustHeight(delta),
     });
 
@@ -94,6 +97,8 @@ export default class NeoguakeExtension extends Extension {
 
       const focused = global.display.get_focus_window();
       if (focused && !this._isNeoguakeWindow(focused)) {
+        // The user chose another window on purpose; don't steal focus back on hide.
+        this._clearPreviousFocus();
         this.hide();
       }
     });
@@ -108,10 +113,9 @@ export default class NeoguakeExtension extends Extension {
       this._relayoutIfShown();
     });
 
-    // Reset tracked window when switching backend in preferences
+    // Reset and restore tracked window when switching backend in preferences
     this._backendChangedId = settings.connect('changed::backend', () => {
-      this._detachActor();
-      this._state = 'hidden';
+      this._teardownActor(true);
     });
 
     // Adopt an already-mapped Neoguake window if the extension was re-enabled
@@ -151,23 +155,7 @@ export default class NeoguakeExtension extends Extension {
       this._backendChangedId = 0;
     }
 
-    this._clearShowTimeout();
-    this._clearPreviousFocus();
-    this._detachClip();
-    if (this._actor) {
-      this._actor.remove_all_transitions();
-      this._actor.translation_y = 0;
-      this._actor.show();
-      const win = this._actor.meta_window;
-      if (win) {
-        win.unstick();
-        win.unmake_above();
-        win.show_in_window_list();
-      }
-      this._detachActor();
-    }
-
-    this._state = 'hidden';
+    this._teardownActor(false);
     this._settings = null;
   }
 
@@ -186,6 +174,7 @@ export default class NeoguakeExtension extends Extension {
     }
 
     // Remember whichever window had focus so we can restore it cleanly on hide
+    this._showCancelled = false;
     this._capturePreviousFocus();
 
     // If mid-hide, smoothly reverse direction
@@ -211,6 +200,7 @@ export default class NeoguakeExtension extends Extension {
 
     const actor = this._actor;
     if (!actor?.meta_window) {
+      this._showCancelled = this._state === 'showing';
       this._state = 'hidden';
       if (this._backend() === 'vte4') {
         this._callDaemon('Withdraw');
@@ -270,9 +260,10 @@ export default class NeoguakeExtension extends Extension {
       return;
     }
 
-    const ghosttyConfig = `${GLib.get_home_dir()}/.config/neoguake/ghostty.conf`;
+    const ghosttyConfig = `${GLib.get_user_config_dir()}/neoguake/ghostty.conf`;
 
     this._state = 'showing';
+    this._showCancelled = false;
     this._armShowTimeout();
     try {
       const proc = Gio.Subprocess.new(
@@ -297,13 +288,17 @@ export default class NeoguakeExtension extends Extension {
         Gio.SubprocessFlags.NONE,
       );
       proc.wait_async(null, (subprocess, res) => {
+        let succeeded = false;
         try {
           subprocess?.wait_finish(res);
+          succeeded = subprocess?.get_successful() ?? false;
         } catch {
           // Ignore wait errors
         }
-        if (this._state === 'showing' && !this._actor) {
+        // Single-instance handoff exits 0 before Mutter emits 'map'; let _showTimeoutId handle silent failures.
+        if (!succeeded && this._state === 'showing' && !this._actor) {
           this._clearShowTimeout();
+          this._showCancelled = false;
           this._state = 'hidden';
         }
       });
@@ -319,6 +314,7 @@ export default class NeoguakeExtension extends Extension {
     this._showTimeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
       this._showTimeoutId = 0;
       if (this._state === 'showing' && !this._actor) {
+        this._showCancelled = false;
         this._state = 'hidden';
       }
       return GLib.SOURCE_REMOVE;
@@ -353,8 +349,10 @@ export default class NeoguakeExtension extends Extension {
   }
 
   private _relayoutIfShown(): void {
-    if (this._state === 'shown' && this._actor?.meta_window) {
-      this._applyGeometry(this._actor.meta_window, this._computeLayout());
+    const win = this._actor?.meta_window;
+    if (this._state === 'shown' && win) {
+      const monitor = win.get_monitor();
+      this._applyGeometry(win, this._computeLayout(monitor >= 0 ? monitor : undefined));
     }
   }
 
@@ -383,7 +381,9 @@ export default class NeoguakeExtension extends Extension {
     const prev = this._previousFocus;
     this._clearShowTimeout();
     this._clearPreviousFocus();
-    if (prev?.get_compositor_private()) {
+    // Activating a window on another workspace would switch workspaces unexpectedly.
+    const activeWs = global.workspace_manager.get_active_workspace();
+    if (prev?.get_compositor_private() && prev.located_on_workspace(activeWs)) {
       prev.activate(global.get_current_time());
     }
   }
@@ -418,8 +418,8 @@ export default class NeoguakeExtension extends Extension {
     return null;
   }
 
-  private _computeLayout(): Layout {
-    const monitor = global.display.get_current_monitor();
+  private _computeLayout(monitorOverride?: number): Layout {
+    const monitor = monitorOverride ?? global.display.get_current_monitor();
     const workspace = global.workspace_manager.get_active_workspace();
     const workArea = workspace.get_work_area_for_monitor(monitor);
 
@@ -452,11 +452,46 @@ export default class NeoguakeExtension extends Extension {
 
     this._actor = actor;
     this._actorDestroyId = actor.connect('destroy', () => {
+      this._transitionSeq++;
+      this._clearShowTimeout();
+      this._clearPreviousFocus();
       this._detachClip();
       this._actor = null;
       this._actorDestroyId = 0;
+      this._showCancelled = false;
       this._state = 'hidden';
     });
+  }
+
+  private _teardownActor(hideIfShown: boolean): void {
+    const wasShown = this._state === 'shown' || this._state === 'showing';
+    this._transitionSeq++;
+    this._clearShowTimeout();
+    this._clearPreviousFocus();
+    this._detachClip();
+    if (this._actor) {
+      const actor = this._actor;
+      const win = actor.meta_window;
+      actor.remove_all_transitions();
+      actor.translation_y = 0;
+      actor.show();
+      if (win) {
+        win.unstick();
+        win.unmake_above();
+        win.show_in_window_list();
+        if (hideIfShown && wasShown) {
+          if (this._isVteWindow(win)) {
+            this._callDaemon('Withdraw');
+          } else if (this._isGhosttyWindow(win) && win.can_minimize()) {
+            Main.wm.skipNextEffect(actor);
+            win.minimize();
+          }
+        }
+      }
+      this._detachActor();
+    }
+    this._showCancelled = false;
+    this._state = 'hidden';
   }
 
   private _detachActor(): void {
@@ -496,10 +531,17 @@ export default class NeoguakeExtension extends Extension {
     actor.set_opacity(255);
 
     this._applyStacking(win);
+    if (this._showCancelled) {
+      this._showCancelled = false;
+      this._finishHide(actor);
+      return;
+    }
+    this._showCancelled = false;
     this._slideDown(actor, win, true);
   }
 
   private _slideDown(actor: Meta.WindowActor, win: Meta.Window, fromTop: boolean): void {
+    const seq = ++this._transitionSeq;
     const layout = this._computeLayout();
     this._applyStacking(win);
     this._applyGeometry(win, layout);
@@ -526,16 +568,23 @@ export default class NeoguakeExtension extends Extension {
       duration: layout.duration,
       mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
       onComplete: () => {
-        if (this._actor !== actor) return;
+        if (this._actor !== actor || this._transitionSeq !== seq) return;
         this._detachClip();
         actor.translation_y = 0;
         this._state = 'shown';
         win.activate(global.get_current_time());
       },
+      onStopped: (isFinished) => {
+        if (isFinished || this._actor !== actor || this._transitionSeq !== seq) return;
+        this._detachClip();
+        actor.translation_y = 0;
+        this._state = 'shown';
+      },
     });
   }
 
   private _slideUp(actor: Meta.WindowActor): void {
+    const seq = ++this._transitionSeq;
     const layout = this._computeLayout();
     actor.remove_all_transitions();
     this._state = 'hiding';
@@ -552,7 +601,11 @@ export default class NeoguakeExtension extends Extension {
       duration: layout.duration,
       mode: Clutter.AnimationMode.EASE_IN_CUBIC,
       onComplete: () => {
-        if (this._actor !== actor) return;
+        if (this._actor !== actor || this._transitionSeq !== seq) return;
+        this._finishHide(actor);
+      },
+      onStopped: (isFinished) => {
+        if (isFinished || this._actor !== actor || this._transitionSeq !== seq) return;
         this._finishHide(actor);
       },
     });

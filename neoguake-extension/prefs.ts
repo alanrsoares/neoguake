@@ -38,7 +38,18 @@ export default class NeoguakePreferences extends ExtensionPreferences {
     });
     backendRow.connect('notify::selected', () => {
       const id = BACKEND_IDS[backendRow.selected] ?? 'ghostty';
-      settings.set_string('backend', id);
+      if (settings.get_string('backend') !== id) {
+        settings.set_string('backend', id);
+      }
+    });
+    const backendChangedId = settings.connect('changed::backend', () => {
+      const nextIdx = Math.max(
+        0,
+        BACKEND_IDS.indexOf(settings.get_string('backend') as 'ghostty' | 'vte4'),
+      );
+      if (backendRow.selected !== nextIdx) {
+        backendRow.selected = nextIdx;
+      }
     });
     engineGroup.add(backendRow);
 
@@ -94,6 +105,14 @@ export default class NeoguakePreferences extends ExtensionPreferences {
       disabled_text: 'Disabled',
       valign: Gtk.Align.CENTER,
     });
+    const shortcutChangedId = settings.connect('changed::toggle-shortcut', () => {
+      shortcutLabel.set_accelerator(settings.get_strv('toggle-shortcut')[0] ?? DEFAULT_SHORTCUT);
+    });
+    window.connect('close-request', () => {
+      settings.disconnect(backendChangedId);
+      settings.disconnect(shortcutChangedId);
+      return false;
+    });
 
     const shortcutRow = new Adw.ActionRow({
       title: 'Toggle Terminal',
@@ -134,14 +153,14 @@ export default class NeoguakePreferences extends ExtensionPreferences {
           return Gdk.EVENT_STOP;
         }
 
-        if (keyval === Gdk.KEY_BackSpace) {
+        const mask = state & Gtk.accelerator_get_default_mod_mask();
+        if (keyval === Gdk.KEY_BackSpace && mask === 0) {
           settings.set_strv('toggle-shortcut', [DEFAULT_SHORTCUT]);
           label.set_accelerator(DEFAULT_SHORTCUT);
           dialog.close();
           return Gdk.EVENT_STOP;
         }
 
-        const mask = state & Gtk.accelerator_get_default_mod_mask();
         if (!Gtk.accelerator_valid(keyval, mask)) {
           return Gdk.EVENT_PROPAGATE;
         }
