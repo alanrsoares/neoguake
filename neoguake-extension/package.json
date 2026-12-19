@@ -1,6 +1,6 @@
 {
   "name": "neoguake-extension",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TypeScript GNOME Shell 51 Extension for Neoguake",
   "type": "module",
   "scripts": {

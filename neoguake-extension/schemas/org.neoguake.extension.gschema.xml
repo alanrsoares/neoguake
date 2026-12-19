@@ -1,19 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.neoguake.extension" path="/org/neoguake/extension/">
-    <key name="backend" type="s">
-      <choices>
-        <choice value="ghostty"/>
-        <choice value="vte4"/>
-      </choices>
-      <default>'ghostty'</default>
-      <summary>Terminal backend</summary>
-      <description>Terminal engine to dock: 'ghostty' (GPU-accelerated Ghostty) or 'vte4' (built-in Rust/VTE4 daemon).</description>
-    </key>
     <key name="toggle-shortcut" type="as">
       <default>['F12']</default>
       <summary>Toggle hotkey</summary>
       <description>Global keybinding to show or hide the Neoguake terminal.</description>
+    </key>
+    <key name="fullscreen-shortcut" type="as">
+      <default>['&lt;Shift&gt;F12']</default>
+      <summary>Fullscreen hotkey</summary>
+      <description>Global keybinding to toggle fullscreen mode for Neoguake.</description>
     </key>
     <key name="terminal-height" type="i">
       <range min="15" max="100"/>
@@ -21,16 +17,84 @@
       <summary>Height percentage</summary>
       <description>Height of the terminal as a percentage of the monitor work area.</description>
     </key>
+    <key name="terminal-width" type="i">
+      <range min="20" max="100"/>
+      <default>100</default>
+      <summary>Width percentage</summary>
+      <description>Width of the terminal as a percentage of the monitor work area.</description>
+    </key>
+    <key name="screen-edge" type="s">
+      <choices>
+        <choice value="top"/>
+        <choice value="bottom"/>
+        <choice value="left"/>
+        <choice value="right"/>
+      </choices>
+      <default>'top'</default>
+      <summary>Screen edge</summary>
+      <description>Edge of the monitor work area where Neoguake docks.</description>
+    </key>
+    <key name="alignment" type="s">
+      <choices>
+        <choice value="start"/>
+        <choice value="center"/>
+        <choice value="end"/>
+      </choices>
+      <default>'center'</default>
+      <summary>Edge alignment</summary>
+      <description>Alignment of Neoguake along the docked screen edge.</description>
+    </key>
+    <key name="monitor-mode" type="s">
+      <choices>
+        <choice value="cursor"/>
+        <choice value="primary"/>
+        <choice value="fixed"/>
+      </choices>
+      <default>'cursor'</default>
+      <summary>Monitor policy</summary>
+      <description>Which monitor Neoguake opens on: follow cursor, primary, or fixed index.</description>
+    </key>
+    <key name="monitor-index" type="i">
+      <range min="0" max="16"/>
+      <default>0</default>
+      <summary>Fixed monitor index</summary>
+      <description>Monitor index used when monitor-mode is set to fixed.</description>
+    </key>
     <key name="animation-duration" type="i">
       <range min="0" max="600"/>
       <default>180</default>
       <summary>Animation duration</summary>
-      <description>Duration of the slide down/up animation in milliseconds.</description>
+      <description>Duration of the slide animation in milliseconds.</description>
     </key>
     <key name="hide-on-focus-loss" type="b">
       <default>false</default>
       <summary>Hide on focus loss</summary>
       <description>Automatically hide Neoguake when another window is focused.</description>
+    </key>
+    <key name="toggle-refocuses" type="b">
+      <default>true</default>
+      <summary>Refocus on toggle</summary>
+      <description>When hide-on-focus-loss is off and Neoguake is unfocused, toggle refocuses it instead of hiding.</description>
+    </key>
+    <key name="pinned" type="b">
+      <default>false</default>
+      <summary>Pin terminal</summary>
+      <description>Keep Neoguake open across focus loss and Overview transitions.</description>
+    </key>
+    <key name="fullscreen" type="b">
+      <default>false</default>
+      <summary>Fullscreen mode</summary>
+      <description>Expand Neoguake to fill the entire monitor work area.</description>
+    </key>
+    <key name="show-indicator" type="b">
+      <default>true</default>
+      <summary>Show tray indicator</summary>
+      <description>Display the Neoguake icon in the GNOME top bar.</description>
+    </key>
+    <key name="hide-in-overview" type="b">
+      <default>true</default>
+      <summary>Hide in Overview</summary>
+      <description>Automatically hide Neoguake when entering the GNOME Overview unless pinned.</description>
     </key>
   </schema>
 </schemalist>
