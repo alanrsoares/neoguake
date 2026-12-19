@@ -31,6 +31,7 @@ make enable
 
 ### Extension Settings
 Open **Extensions** (`gnome-extensions prefs neoguake@alanrsoares.me`) to configure:
+- Backend (`ghostty` or `vte4` daemon)
 - Toggle shortcut
 - Terminal height (%)
 - Animation duration (ms)
@@ -61,6 +62,8 @@ neoguake reload              # Reload ~/.config/neoguake/config live
 neoguake status              # Show extension, daemon, and visibility status
 neoguake quit                # Stop the background daemon
 ```
+
+*Note: `run`, `new-tab`, `split`, `reload`, and `quit` control the `vte4` daemon backend only (not Ghostty).*
 
 ## Terminal Shortcuts
 
