@@ -71,6 +71,37 @@ async fn name_has_owner(conn: &Connection, name: &str) -> bool {
     .unwrap_or(false)
 }
 
+async fn active_backend(conn: &Connection) -> Option<String> {
+    conn.call_method(
+        Some(SHELL_BUS),
+        SHELL_PATH,
+        Some(SHELL_BUS),
+        "GetBackend",
+        &(),
+    )
+    .await
+    .ok()
+    .and_then(|reply| reply.body().deserialize::<String>().ok())
+}
+
+async fn ensure_daemon_target(
+    conn: &Connection,
+    command: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if name_has_owner(conn, DAEMON_BUS).await {
+        return Ok(());
+    }
+    if name_has_owner(conn, SHELL_BUS).await
+        && active_backend(conn).await.as_deref() == Some("ghostty")
+    {
+        return Err(format!(
+            "'neoguake {command}' only controls the vte4 daemon backend, but the active backend is 'ghostty'. Switch backend in Extension Preferences or start neoguake-daemon."
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn call_shell_or_daemon(
     conn: &Connection,
     shell_method: &str,
@@ -124,6 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Show => call_shell_or_daemon(&conn, "Show").await?,
         Commands::Hide => call_shell_or_daemon(&conn, "Hide").await?,
         Commands::Run { command } => {
+            ensure_daemon_target(&conn, "run").await?;
             let joined = command.join(" ");
             conn.call_method(
                 Some(DAEMON_BUS),
@@ -135,6 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         }
         Commands::NewTab { cwd } => {
+            ensure_daemon_target(&conn, "new-tab").await?;
             let dir = cwd.unwrap_or_default();
             conn.call_method(
                 Some(DAEMON_BUS),
@@ -146,6 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         }
         Commands::Split { direction } => {
+            ensure_daemon_target(&conn, "split").await?;
             let dir = match direction {
                 SplitArg::Horizontal => "horizontal",
                 SplitArg::Vertical => "vertical",
@@ -162,6 +196,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Status => {
             let shell_active = name_has_owner(&conn, SHELL_BUS).await;
             let daemon_active = name_has_owner(&conn, DAEMON_BUS).await;
+            let backend = if shell_active {
+                active_backend(&conn).await
+            } else {
+                None
+            };
             let visible = if shell_active {
                 conn.call_method(Some(SHELL_BUS), SHELL_PATH, Some(SHELL_BUS), "IsVisible", &())
                     .await
@@ -178,13 +217,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 false
             };
             println!(
-                "extension: {}\ndaemon:    {}\nvisible:   {}",
+                "extension: {}\nbackend:   {}\ndaemon:    {}\nvisible:   {}",
                 if shell_active { "active" } else { "inactive" },
+                backend.as_deref().unwrap_or("unknown"),
                 if daemon_active { "running" } else { "stopped" },
                 if visible { "yes" } else { "no" },
             );
         }
         Commands::Reload => {
+            ensure_daemon_target(&conn, "reload").await?;
             conn.call_method(
                 Some(DAEMON_BUS),
                 DAEMON_PATH,
