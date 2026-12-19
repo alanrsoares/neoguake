@@ -474,12 +474,10 @@ export default class NeoguakeExtension extends Extension {
 
     const win = actor.meta_window;
     if (win) {
-      win.show_in_window_list();
       if (win.can_minimize()) {
         Main.wm.skipNextEffect(actor);
         win.minimize();
       }
-      win.hide_from_window_list();
       actor.hide();
     }
 
