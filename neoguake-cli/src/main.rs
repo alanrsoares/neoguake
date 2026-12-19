@@ -1,16 +1,33 @@
+use std::collections::HashMap;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use zbus::Connection;
+use zbus::zvariant::Value;
 
 const SHELL_BUS: &str = "org.neoguake.Shell";
 const SHELL_PATH: &str = "/org/neoguake/Shell";
-const DAEMON_BUS: &str = "org.neoguake.Daemon";
-const DAEMON_PATH: &str = "/org/neoguake/Daemon";
+const GHOSTTY_BUS: &str = "org.neoguake.Ghostty";
+const GHOSTTY_PATH: &str = "/org/neoguake/Ghostty";
+const GTK_ACTIONS_IFACE: &str = "org.gtk.Actions";
+
+type ShellStatus = (
+    bool,
+    bool,
+    bool,
+    i32,
+    i32,
+    String,
+    String,
+    String,
+    bool,
+    String,
+);
 
 #[derive(Parser)]
 #[command(
     name = "neoguake",
     version,
-    about = "Control the Neoguake drop-down terminal"
+    about = "Control the Neoguake Ghostty drop-down terminal"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -18,9 +35,10 @@ struct Cli {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum SplitArg {
-    Horizontal,
-    Vertical,
+enum ModeArg {
+    On,
+    Off,
+    Toggle,
 }
 
 #[derive(Subcommand)]
@@ -31,30 +49,61 @@ enum Commands {
     Show,
     /// Hide the dropdown terminal
     Hide,
-    /// Run a command in the active terminal pane
-    Run {
-        /// Command to send to the terminal
-        #[arg(required = true, num_args = 1..)]
-        command: Vec<String>,
+    /// Get or set terminal height percentage (e.g. 45, +5, -5)
+    Height {
+        /// Absolute percentage (15-100) or signed delta (+N / -N)
+        #[arg(allow_hyphen_values = true)]
+        value: Option<String>,
     },
-    /// Open a new terminal tab
-    NewTab {
-        /// Optional working directory for the new tab
-        #[arg(long)]
-        cwd: Option<String>,
+    /// Pin or unpin the terminal so focus loss and Overview keep it open
+    Pin {
+        #[arg(value_enum, default_value_t = ModeArg::Toggle)]
+        mode: ModeArg,
     },
-    /// Split the active terminal pane
-    Split {
-        /// Split orientation
-        #[arg(value_enum, default_value_t = SplitArg::Horizontal)]
-        direction: SplitArg,
+    /// Toggle or set fullscreen mode
+    Fullscreen {
+        #[arg(value_enum, default_value_t = ModeArg::Toggle)]
+        mode: ModeArg,
     },
-    /// Print daemon and GNOME Shell extension status
-    Status,
-    /// Reload ~/.config/neoguake/config live
+    /// Open a new tab in the running Neoguake Ghostty instance
+    NewTab,
+    /// Reload Ghostty configuration live
     Reload,
-    /// Quit the background daemon
+    /// Print extension, Ghostty, and layout status
+    Status,
+    /// Quit the Neoguake Ghostty instance
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeightChange {
+    Set(i32),
+    Adjust(i32),
+}
+
+fn parse_height_arg(raw: &str) -> Result<HeightChange, String> {
+    let trimmed = raw.trim().trim_end_matches('%');
+    if let Some(rest) = trimmed.strip_prefix('+') {
+        let delta = rest
+            .parse::<i32>()
+            .map_err(|_| format!("invalid height delta '{raw}'; expected e.g. +5 or -5"))?;
+        return Ok(HeightChange::Adjust(delta));
+    }
+    if trimmed.starts_with('-') {
+        let delta = trimmed
+            .parse::<i32>()
+            .map_err(|_| format!("invalid height delta '{raw}'; expected e.g. +5 or -5"))?;
+        return Ok(HeightChange::Adjust(delta));
+    }
+    let value = trimmed
+        .parse::<i32>()
+        .map_err(|_| format!("invalid height '{raw}'; expected 15-100, +N, or -N"))?;
+    if !(15..=100).contains(&value) {
+        return Err(format!(
+            "height {value} out of range; expected a value between 15 and 100"
+        ));
+    }
+    Ok(HeightChange::Set(value))
 }
 
 async fn name_has_owner(conn: &Connection, name: &str) -> bool {
@@ -71,77 +120,52 @@ async fn name_has_owner(conn: &Connection, name: &str) -> bool {
     .unwrap_or(false)
 }
 
-async fn active_backend(conn: &Connection) -> Option<String> {
-    conn.call_method(
-        Some(SHELL_BUS),
-        SHELL_PATH,
-        Some(SHELL_BUS),
-        "GetBackend",
-        &(),
-    )
-    .await
-    .ok()
-    .and_then(|reply| reply.body().deserialize::<String>().ok())
-}
-
-async fn ensure_daemon_target(
-    conn: &Connection,
-    command: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if name_has_owner(conn, DAEMON_BUS).await {
-        return Ok(());
-    }
-    if name_has_owner(conn, SHELL_BUS).await
-        && active_backend(conn).await.as_deref() == Some("ghostty")
-    {
-        return Err(format!(
-            "'neoguake {command}' only controls the vte4 daemon backend, but the active backend is 'ghostty'. Switch backend in Extension Preferences or start neoguake-daemon."
-        )
-        .into());
+async fn require_shell(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    if !name_has_owner(conn, SHELL_BUS).await {
+        return Err(
+            "GNOME Shell extension (org.neoguake.Shell) is not active. Enable neoguake@alanrsoares.me first."
+                .into(),
+        );
     }
     Ok(())
 }
 
-async fn call_shell_or_daemon(
-    conn: &Connection,
-    shell_method: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if name_has_owner(conn, SHELL_BUS).await {
-        conn.call_method(
-            Some(SHELL_BUS),
-            SHELL_PATH,
-            Some(SHELL_BUS),
-            shell_method,
-            &(),
-        )
+async fn call_shell(conn: &Connection, method: &str) -> Result<(), Box<dyn std::error::Error>> {
+    require_shell(conn).await?;
+    conn.call_method(Some(SHELL_BUS), SHELL_PATH, Some(SHELL_BUS), method, &())
         .await?;
-        return Ok(());
+    Ok(())
+}
+
+async fn activate_ghostty_action(
+    conn: &Connection,
+    action: &str,
+    hint: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !name_has_owner(conn, GHOSTTY_BUS).await {
+        return Err(
+            "Neoguake Ghostty instance (org.neoguake.Ghostty) is not running. Run `neoguake show` first."
+                .into(),
+        );
     }
 
-    eprintln!(
-        "Note: GNOME Shell extension ({SHELL_BUS}) is not active; falling back to daemon directly."
-    );
-    match shell_method {
-        "Show" => {
-            conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "Present", &())
-                .await?;
-        }
-        "Hide" => {
-            conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "Withdraw", &())
-                .await?;
-        }
-        "Toggle" => {
-            let reply = conn
-                .call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "IsVisible", &())
-                .await?;
-            let visible: bool = reply.body().deserialize()?;
-            let method = if visible { "Withdraw" } else { "Present" };
-            conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), method, &())
-                .await?;
-        }
-        _ => {}
+    let params: Vec<Value<'_>> = Vec::new();
+    let platform_data: HashMap<&str, Value<'_>> = HashMap::new();
+    if let Err(err) = conn
+        .call_method(
+            Some(GHOSTTY_BUS),
+            GHOSTTY_PATH,
+            Some(GTK_ACTIONS_IFACE),
+            "Activate",
+            &(action, params, platform_data),
+        )
+        .await
+    {
+        return Err(format!(
+            "Failed to activate Ghostty action '{action}': {err}. {hint}"
+        )
+        .into());
     }
-
     Ok(())
 }
 
@@ -151,97 +175,216 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::session().await?;
 
     match cli.command {
-        Commands::Toggle => call_shell_or_daemon(&conn, "Toggle").await?,
-        Commands::Show => call_shell_or_daemon(&conn, "Show").await?,
-        Commands::Hide => call_shell_or_daemon(&conn, "Hide").await?,
-        Commands::Run { command } => {
-            ensure_daemon_target(&conn, "run").await?;
-            let joined = command.join(" ");
-            conn.call_method(
-                Some(DAEMON_BUS),
-                DAEMON_PATH,
-                Some(DAEMON_BUS),
-                "RunCommand",
-                &(joined.as_str(),),
+        Commands::Toggle => call_shell(&conn, "Toggle").await?,
+        Commands::Show => call_shell(&conn, "Show").await?,
+        Commands::Hide => call_shell(&conn, "Hide").await?,
+        Commands::Height { value } => {
+            require_shell(&conn).await?;
+            match value {
+                None => {
+                    let reply = conn
+                        .call_method(
+                            Some(SHELL_BUS),
+                            SHELL_PATH,
+                            Some(SHELL_BUS),
+                            "GetHeight",
+                            &(),
+                        )
+                        .await?;
+                    let height: i32 = reply.body().deserialize()?;
+                    println!("{height}%");
+                }
+                Some(raw) => match parse_height_arg(&raw)? {
+                    HeightChange::Set(height) => {
+                        conn.call_method(
+                            Some(SHELL_BUS),
+                            SHELL_PATH,
+                            Some(SHELL_BUS),
+                            "SetHeight",
+                            &(height,),
+                        )
+                        .await?;
+                    }
+                    HeightChange::Adjust(delta) => {
+                        conn.call_method(
+                            Some(SHELL_BUS),
+                            SHELL_PATH,
+                            Some(SHELL_BUS),
+                            "AdjustHeight",
+                            &(delta,),
+                        )
+                        .await?;
+                    }
+                },
+            }
+        }
+        Commands::Pin { mode } => {
+            require_shell(&conn).await?;
+            match mode {
+                ModeArg::On => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "SetPinned",
+                        &(true,),
+                    )
+                    .await?;
+                }
+                ModeArg::Off => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "SetPinned",
+                        &(false,),
+                    )
+                    .await?;
+                }
+                ModeArg::Toggle => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "TogglePin",
+                        &(),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Commands::Fullscreen { mode } => {
+            require_shell(&conn).await?;
+            match mode {
+                ModeArg::On => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "SetFullscreen",
+                        &(true,),
+                    )
+                    .await?;
+                }
+                ModeArg::Off => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "SetFullscreen",
+                        &(false,),
+                    )
+                    .await?;
+                }
+                ModeArg::Toggle => {
+                    conn.call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "ToggleFullscreen",
+                        &(),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Commands::NewTab => {
+            activate_ghostty_action(
+                &conn,
+                "new-tab",
+                "Try pressing Ctrl+Shift+T inside Ghostty.",
             )
             .await?;
         }
-        Commands::NewTab { cwd } => {
-            ensure_daemon_target(&conn, "new-tab").await?;
-            let dir = cwd.unwrap_or_default();
-            conn.call_method(
-                Some(DAEMON_BUS),
-                DAEMON_PATH,
-                Some(DAEMON_BUS),
-                "NewTab",
-                &(dir.as_str(),),
-            )
-            .await?;
-        }
-        Commands::Split { direction } => {
-            ensure_daemon_target(&conn, "split").await?;
-            let dir = match direction {
-                SplitArg::Horizontal => "horizontal",
-                SplitArg::Vertical => "vertical",
-            };
-            conn.call_method(
-                Some(DAEMON_BUS),
-                DAEMON_PATH,
-                Some(DAEMON_BUS),
-                "Split",
-                &(dir,),
+        Commands::Reload => {
+            activate_ghostty_action(
+                &conn,
+                "reload-config",
+                "Try pressing Ctrl+Shift+, inside Ghostty.",
             )
             .await?;
         }
         Commands::Status => {
             let shell_active = name_has_owner(&conn, SHELL_BUS).await;
-            let daemon_active = name_has_owner(&conn, DAEMON_BUS).await;
-            let backend = if shell_active {
-                active_backend(&conn).await
+            if shell_active {
+                let reply = conn
+                    .call_method(
+                        Some(SHELL_BUS),
+                        SHELL_PATH,
+                        Some(SHELL_BUS),
+                        "GetStatus",
+                        &(),
+                    )
+                    .await?;
+                let (
+                    visible,
+                    pinned,
+                    fullscreen,
+                    height,
+                    width,
+                    edge,
+                    alignment,
+                    monitor_mode,
+                    ghostty_running,
+                    config_path,
+                ): ShellStatus = reply.body().deserialize()?;
+                println!(
+                    "extension:  active\nghostty:    {}\nvisible:    {}\npinned:     {}\nfullscreen: {}\nsize:       {}% x {}%\ndock:       {} ({})\nmonitor:    {}\nconfig:     {}",
+                    if ghostty_running { "running" } else { "stopped" },
+                    if visible { "yes" } else { "no" },
+                    if pinned { "yes" } else { "no" },
+                    if fullscreen { "yes" } else { "no" },
+                    width,
+                    height,
+                    edge,
+                    alignment,
+                    monitor_mode,
+                    config_path,
+                );
             } else {
-                None
-            };
-            let visible = if shell_active {
-                conn.call_method(Some(SHELL_BUS), SHELL_PATH, Some(SHELL_BUS), "IsVisible", &())
-                    .await
-                    .ok()
-                    .and_then(|r| r.body().deserialize::<bool>().ok())
-                    .unwrap_or(false)
-            } else if daemon_active {
-                conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "IsVisible", &())
-                    .await
-                    .ok()
-                    .and_then(|r| r.body().deserialize::<bool>().ok())
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            println!(
-                "extension: {}\nbackend:   {}\ndaemon:    {}\nvisible:   {}",
-                if shell_active { "active" } else { "inactive" },
-                backend.as_deref().unwrap_or("unknown"),
-                if daemon_active { "running" } else { "stopped" },
-                if visible { "yes" } else { "no" },
-            );
-        }
-        Commands::Reload => {
-            ensure_daemon_target(&conn, "reload").await?;
-            conn.call_method(
-                Some(DAEMON_BUS),
-                DAEMON_PATH,
-                Some(DAEMON_BUS),
-                "ReloadConfig",
-                &(),
-            )
-            .await?;
+                let ghostty_running = name_has_owner(&conn, GHOSTTY_BUS).await;
+                println!(
+                    "extension:  inactive\nghostty:    {}",
+                    if ghostty_running { "running" } else { "stopped" }
+                );
+            }
         }
         Commands::Quit => {
-            if name_has_owner(&conn, DAEMON_BUS).await {
-                conn.call_method(Some(DAEMON_BUS), DAEMON_PATH, Some(DAEMON_BUS), "Quit", &())
+            if name_has_owner(&conn, SHELL_BUS).await {
+                conn.call_method(Some(SHELL_BUS), SHELL_PATH, Some(SHELL_BUS), "Quit", &())
                     .await?;
+            } else if name_has_owner(&conn, GHOSTTY_BUS).await {
+                activate_ghostty_action(
+                    &conn,
+                    "quit",
+                    "Close the Ghostty window directly.",
+                )
+                .await?;
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeightChange, parse_height_arg};
+
+    #[test]
+    fn parses_absolute_and_relative_heights() {
+        assert_eq!(parse_height_arg("45"), Ok(HeightChange::Set(45)));
+        assert_eq!(parse_height_arg("60%"), Ok(HeightChange::Set(60)));
+        assert_eq!(parse_height_arg("+5"), Ok(HeightChange::Adjust(5)));
+        assert_eq!(parse_height_arg("-10"), Ok(HeightChange::Adjust(-10)));
+        assert_eq!(parse_height_arg("-5%"), Ok(HeightChange::Adjust(-5)));
+    }
+
+    #[test]
+    fn rejects_invalid_or_out_of_range_heights() {
+        assert!(parse_height_arg("10").is_err());
+        assert!(parse_height_arg("105").is_err());
+        assert!(parse_height_arg("abc").is_err());
+        assert!(parse_height_arg("+abc").is_err());
+    }
 }
