@@ -33,13 +33,17 @@ impl Config {
     /// Load Ghostty-style `key = value` config from `~/.config/neoguake/config`.
     /// Missing file or invalid lines gracefully fall back to defaults.
     pub fn load() -> Self {
-        let mut cfg = Self::default();
         let Some(path) = Self::config_path() else {
-            return cfg;
+            return Self::default();
         };
         let Ok(contents) = fs::read_to_string(path) else {
-            return cfg;
+            return Self::default();
         };
+        Self::parse(&contents)
+    }
+
+    fn parse(contents: &str) -> Self {
+        let mut cfg = Self::default();
 
         for raw_line in contents.lines() {
             let line = raw_line.trim();
@@ -54,7 +58,9 @@ impl Config {
             match key {
                 "font" | "font-family" if !val.is_empty() => cfg.font = val.to_string(),
                 "background-opacity" => {
-                    if let Ok(n) = val.parse::<f32>() {
+                    if let Ok(n) = val.parse::<f32>()
+                        && n.is_finite()
+                    {
                         cfg.background_opacity = n.clamp(0.1, 1.0);
                     }
                 }
@@ -64,7 +70,9 @@ impl Config {
                     }
                 }
                 "unfocused-split-opacity" => {
-                    if let Ok(n) = val.parse::<f64>() {
+                    if let Ok(n) = val.parse::<f64>()
+                        && n.is_finite()
+                    {
                         cfg.unfocused_split_opacity = n.clamp(0.2, 1.0);
                     }
                 }
@@ -78,5 +86,39 @@ impl Config {
         }
 
         cfg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn ignores_non_finite_opacity_values() {
+        let cfg = Config::parse(
+            "background-opacity = NaN\nunfocused-split-opacity = inf\n",
+        );
+        let defaults = Config::default();
+        assert_eq!(cfg.background_opacity, defaults.background_opacity);
+        assert_eq!(cfg.unfocused_split_opacity, defaults.unfocused_split_opacity);
+    }
+
+    #[test]
+    fn clamps_valid_settings_and_handles_comments() {
+        let cfg = Config::parse(
+            r#"
+            # comment
+            font = "JetBrains Mono 12"
+            background-opacity = 0.01
+            unfocused-split-opacity = 2.5
+            scrollback-lines = -99
+            hide-mouse-while-typing = false
+            "#,
+        );
+        assert_eq!(cfg.font, "JetBrains Mono 12");
+        assert_eq!(cfg.background_opacity, 0.1);
+        assert_eq!(cfg.unfocused_split_opacity, 1.0);
+        assert_eq!(cfg.scrollback_lines, -1);
+        assert!(!cfg.hide_mouse_while_typing);
     }
 }

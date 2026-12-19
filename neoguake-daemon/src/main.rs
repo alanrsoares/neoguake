@@ -32,44 +32,50 @@ fn main() -> glib::ExitCode {
         .build();
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DaemonCommand>();
+    let dbus_tx = Rc::new(RefCell::new(Some(tx)));
     let window_slot: Rc<RefCell<Option<NeoguakeWindow>>> = Rc::new(RefCell::new(None));
     let hold_guard: Rc<RefCell<Option<gtk4::gio::ApplicationHoldGuard>>> =
         Rc::new(RefCell::new(None));
 
-    // Register D-Bus service on a dedicated lightweight tokio runtime thread
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("failed to create tokio runtime");
-
-        rt.block_on(async move {
-            let service = DaemonDbus::new(tx);
-            match zbus::connection::Builder::session()
-                .and_then(|b| b.name("org.neoguake.Daemon"))
-                .and_then(|b| b.serve_at("/org/neoguake/Daemon", service))
-            {
-                Ok(builder) => match builder.build().await {
-                    Ok(_conn) => {
-                        eprintln!("Neoguake daemon: listening on org.neoguake.Daemon");
-                        std::future::pending::<()>().await;
-                    }
-                    Err(e) => eprintln!("Neoguake daemon: failed to acquire D-Bus name: {e}"),
-                },
-                Err(e) => eprintln!("Neoguake daemon: D-Bus setup error: {e}"),
-            }
-        });
-    });
-
-    // Ensure the GTK window exists on startup and keep the daemon alive while hidden
+    // Ensure the GTK window exists on startup, keep the daemon alive while hidden,
+    // and only claim org.neoguake.Daemon on the primary instance after the window is ready.
     {
         let window_slot = window_slot.clone();
         let hold_guard = hold_guard.clone();
+        let dbus_tx = dbus_tx.clone();
         app.connect_startup(move |app| {
             load_css();
             *hold_guard.borrow_mut() = Some(app.hold());
             let win = NeoguakeWindow::new(app);
             *window_slot.borrow_mut() = Some(win);
+
+            if let Some(tx) = dbus_tx.borrow_mut().take() {
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("failed to create tokio runtime");
+
+                    rt.block_on(async move {
+                        let service = DaemonDbus::new(tx);
+                        match zbus::connection::Builder::session()
+                            .and_then(|b| b.name("org.neoguake.Daemon"))
+                            .and_then(|b| b.serve_at("/org/neoguake/Daemon", service))
+                        {
+                            Ok(builder) => match builder.build().await {
+                                Ok(_conn) => {
+                                    eprintln!("Neoguake daemon: listening on org.neoguake.Daemon");
+                                    std::future::pending::<()>().await;
+                                }
+                                Err(e) => {
+                                    eprintln!("Neoguake daemon: failed to acquire D-Bus name: {e}")
+                                }
+                            },
+                            Err(e) => eprintln!("Neoguake daemon: D-Bus setup error: {e}"),
+                        }
+                    });
+                });
+            }
         });
     }
 

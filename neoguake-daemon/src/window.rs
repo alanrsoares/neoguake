@@ -18,6 +18,8 @@ const PCRE2_CASELESS: u32 = 0x0000_0008;
 const PCRE2_MULTILINE: u32 = 0x0000_0400;
 const URL_PATTERN: &str = r#"(https?|ftp|file)://[^\s<>"'`\)\]]+"#;
 
+type TabFocusHistory = Rc<RefCell<Vec<(glib::WeakRef<adw::TabPage>, glib::WeakRef<Terminal>)>>>;
+
 #[derive(Clone)]
 pub struct NeoguakeWindow {
     window: adw::ApplicationWindow,
@@ -25,6 +27,7 @@ pub struct NeoguakeWindow {
     search_bar: gtk4::SearchBar,
     search_entry: gtk4::SearchEntry,
     active_terminal: Rc<RefCell<Option<Terminal>>>,
+    last_tab_terminal: TabFocusHistory,
     config: Rc<RefCell<Config>>,
 }
 
@@ -119,20 +122,24 @@ impl NeoguakeWindow {
             .build();
         window.add_css_class("neoguake-window");
 
-        // Never destroy the window on close request; just withdraw it so shells stay alive.
-        window.connect_close_request(|win| {
-            win.set_visible(false);
-            glib::Propagation::Stop
-        });
-
         let this = Self {
             window,
             tab_view,
             search_bar,
             search_entry,
             active_terminal: Rc::new(RefCell::new(None)),
+            last_tab_terminal: Rc::new(RefCell::new(Vec::new())),
             config,
         };
+
+        // Never destroy the window on close request; just withdraw it so shells stay alive.
+        {
+            let win = this.clone();
+            this.window.connect_close_request(move |_| {
+                win.withdraw();
+                glib::Propagation::Stop
+            });
+        }
 
         this.install_actions();
         this.wire_search(&prev_btn, &next_btn, &close_search_btn);
@@ -156,9 +163,11 @@ impl NeoguakeWindow {
             let win = this.clone();
             this.tab_view.connect_selected_page_notify(move |tv| {
                 if let Some(page) = tv.selected_page()
-                    && let Some(term) = find_first_terminal(&page.child())
+                    && let Some(term) = win
+                        .last_terminal_for_page(&page)
+                        .or_else(|| find_first_terminal(&page.child()))
                 {
-                    *win.active_terminal.borrow_mut() = Some(term.clone());
+                    win.record_active_terminal(&term);
                     win.update_split_dimming();
                     term.grab_focus();
                 }
@@ -193,6 +202,7 @@ impl NeoguakeWindow {
     }
 
     pub fn withdraw(&self) {
+        self.clear_all_search();
         self.search_bar.set_search_mode(false);
         self.window.set_visible(false);
     }
@@ -249,7 +259,7 @@ impl NeoguakeWindow {
         });
 
         self.tab_view.set_selected_page(&page);
-        *self.active_terminal.borrow_mut() = Some(terminal.clone());
+        self.record_active_terminal(&terminal);
         self.update_split_dimming();
         terminal.grab_focus();
     }
@@ -298,22 +308,21 @@ impl NeoguakeWindow {
             return;
         }
 
-        // Balance split 50/50 once allocated
-        let paned_weak = paned.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(p) = paned_weak.upgrade() {
-                let total = match orientation {
-                    gtk4::Orientation::Horizontal => p.width(),
-                    gtk4::Orientation::Vertical => p.height(),
-                    _ => 0,
-                };
-                if total > 0 {
-                    p.set_position(total / 2);
-                }
+        // Balance split 50/50 once allocated on a frame tick
+        paned.add_tick_callback(move |p, _| {
+            let total = match orientation {
+                gtk4::Orientation::Horizontal => p.width(),
+                gtk4::Orientation::Vertical => p.height(),
+                _ => 0,
+            };
+            if total > 0 {
+                p.set_position(total / 2);
+                return glib::ControlFlow::Break;
             }
+            glib::ControlFlow::Continue
         });
 
-        *self.active_terminal.borrow_mut() = Some(new_term.clone());
+        self.record_active_terminal(&new_term);
         self.update_split_dimming();
         new_term.grab_focus();
     }
@@ -322,6 +331,7 @@ impl NeoguakeWindow {
         let Some(parent) = terminal.parent() else {
             return;
         };
+        let was_active = self.focused_terminal().is_some_and(|t| &t == terminal);
 
         // Case 1: Terminal is inside a split Paned — promote the sibling
         if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
@@ -348,11 +358,13 @@ impl NeoguakeWindow {
                         gp_paned.set_end_child(Some(&sibling));
                     }
                 }
-                if let Some(next_term) = find_first_terminal(&sibling) {
-                    *self.active_terminal.borrow_mut() = Some(next_term.clone());
-                    self.update_split_dimming();
+                if was_active
+                    && let Some(next_term) = find_first_terminal(&sibling)
+                {
+                    self.record_active_terminal(&next_term);
                     next_term.grab_focus();
                 }
+                self.update_split_dimming();
             }
             return;
         }
@@ -394,7 +406,7 @@ impl NeoguakeWindow {
             let term_weak = terminal.downgrade();
             focus_ctrl.connect_enter(move |_| {
                 if let Some(t) = term_weak.upgrade() {
-                    *win.active_terminal.borrow_mut() = Some(t);
+                    win.record_active_terminal(&t);
                     win.update_split_dimming();
                 }
             });
@@ -444,7 +456,11 @@ impl NeoguakeWindow {
                 let uri = t
                     .check_hyperlink_at(x, y)
                     .map(|s| s.to_string())
-                    .or_else(|| t.check_match_at(x, y).0.map(|s| s.to_string()));
+                    .or_else(|| {
+                        t.check_match_at(x, y)
+                            .0
+                            .map(|s| trim_url_trailing_punctuation(&s).to_string())
+                    });
                 if let Some(uri) = uri {
                     if let Err(err) =
                         gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
@@ -461,11 +477,13 @@ impl NeoguakeWindow {
         {
             let right_click = gtk4::GestureClick::new();
             right_click.set_button(3);
+            let win = self.clone();
             let term_weak = terminal.downgrade();
             right_click.connect_pressed(move |gesture, _n, x, y| {
                 let Some(t) = term_weak.upgrade() else {
                     return;
                 };
+                win.record_active_terminal(&t);
                 t.grab_focus();
                 show_context_menu(&t, x, y);
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
@@ -489,9 +507,11 @@ impl NeoguakeWindow {
             .collect();
         let env_refs: Vec<&str> = env.iter().map(String::as_str).collect();
 
+        let valid_cwd = cwd.filter(|d| std::path::Path::new(d).is_dir());
+
         terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
-            cwd,
+            valid_cwd,
             &[&shell],
             &env_refs,
             glib::SpawnFlags::DEFAULT,
@@ -658,10 +678,21 @@ impl NeoguakeWindow {
     }
 
     fn close_search(&self) {
+        self.clear_all_search();
         self.search_bar.set_search_mode(false);
         if let Some(t) = self.focused_terminal() {
-            t.search_set_regex(None, 0);
             t.grab_focus();
+        }
+    }
+
+    fn clear_all_search(&self) {
+        for i in 0..self.tab_view.n_pages() {
+            let page = self.tab_view.nth_page(i);
+            let mut terms = Vec::new();
+            collect_terminals(&page.child(), &mut terms);
+            for t in terms {
+                t.search_set_regex(None, 0);
+            }
         }
     }
 
@@ -722,6 +753,38 @@ impl NeoguakeWindow {
         dialog.present(Some(&self.window));
         entry.grab_focus();
         entry.select_region(0, -1);
+    }
+
+    fn record_active_terminal(&self, terminal: &Terminal) {
+        *self.active_terminal.borrow_mut() = Some(terminal.clone());
+        let Some(page) = self.find_page_containing(terminal) else {
+            return;
+        };
+        let mut entries = self.last_tab_terminal.borrow_mut();
+        entries.retain(|(p, t)| p.upgrade().is_some() && t.upgrade().is_some());
+        if let Some((_, slot)) = entries
+            .iter_mut()
+            .find(|(p, _)| p.upgrade().is_some_and(|existing| existing == page))
+        {
+            slot.set(Some(terminal));
+        } else {
+            let page_weak = page.downgrade();
+            let term_weak = terminal.downgrade();
+            entries.push((page_weak, term_weak));
+        }
+    }
+
+    fn last_terminal_for_page(&self, page: &adw::TabPage) -> Option<Terminal> {
+        let entries = self.last_tab_terminal.borrow();
+        let (_, term_weak) = entries
+            .iter()
+            .find(|(p, _)| p.upgrade().is_some_and(|existing| existing == *page))?;
+        let term = term_weak.upgrade()?;
+        if term.parent().is_some() && self.find_page_containing(&term).is_some_and(|p| p == *page) {
+            Some(term)
+        } else {
+            None
+        }
     }
 
     fn focused_terminal(&self) -> Option<Terminal> {
@@ -865,7 +928,9 @@ impl NeoguakeWindow {
                     _ => None,
                 };
                 if let Some(d) = dir {
-                    win.window.child_focus(d);
+                    if let Some(page) = win.tab_view.selected_page() {
+                        page.child().child_focus(d);
+                    }
                     return glib::Propagation::Stop;
                 }
             }
@@ -923,7 +988,15 @@ fn show_context_menu(terminal: &Terminal, x: f64, y: f64) {
     popover.set_has_arrow(false);
     popover.set_pointing_to(Some(&Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.connect_closed(|p| {
-        p.unparent();
+        // Defer unparenting until after GtkModelButton finishes activating term.* actions.
+        let popover_weak = p.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(popover) = popover_weak.upgrade()
+                && popover.parent().is_some()
+            {
+                popover.unparent();
+            }
+        });
     });
     popover.popup();
 }
@@ -966,8 +1039,14 @@ fn digit_key_index(key: Key) -> Option<i32> {
     }
 }
 
+fn trim_url_trailing_punctuation(url: &str) -> &str {
+    url.trim_end_matches(['.', ',', ';', ':'])
+}
+
 fn terminal_cwd(terminal: &Terminal) -> Option<String> {
-    let uri = terminal.termprop_string("vte.cwd").0?;
+    // vte.cwd is a URI termprop, not a string; vte4 0.10 omits ref_termprop_uri bindings.
+    #[allow(deprecated)]
+    let uri = terminal.current_directory_uri()?;
     glib::filename_from_uri(&uri)
         .ok()
         .and_then(|(path, _)| path.to_str().map(ToString::to_string))
@@ -996,5 +1075,30 @@ fn collect_terminals(widget: &gtk4::Widget, out: &mut Vec<Terminal>) {
     while let Some(c) = child {
         collect_terminals(&c, out);
         child = c.next_sibling();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_url_trailing_punctuation;
+
+    #[test]
+    fn trims_sentence_punctuation_from_urls() {
+        assert_eq!(
+            trim_url_trailing_punctuation("https://example.com/a."),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            trim_url_trailing_punctuation("https://example.com:8080/b,;"),
+            "https://example.com:8080/b"
+        );
+        assert_eq!(
+            trim_url_trailing_punctuation("https://example.com/c:"),
+            "https://example.com/c"
+        );
+        assert_eq!(
+            trim_url_trailing_punctuation("https://example.com/path"),
+            "https://example.com/path"
+        );
     }
 }
