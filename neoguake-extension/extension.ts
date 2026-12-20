@@ -37,6 +37,8 @@ export default class NeoguakeExtension extends Extension {
   private _state: VisibilityState = 'hidden';
   private _actor: Meta.WindowActor | null = null;
   private _actorDestroyId = 0;
+  private _minimizedWin: Meta.Window | null = null;
+  private _minimizedId = 0;
   private _clipNotifyId = 0;
 
   private _previousFocus: Meta.Window | null = null;
@@ -101,9 +103,10 @@ export default class NeoguakeExtension extends Extension {
       'map',
       (_wm: Shell.WM, actor: Meta.WindowActor) => {
         const win = actor.meta_window;
-        if (win && this._isGhosttyWindow(win)) {
-          this._onGhosttyMapped(actor, win);
-        }
+        if (!win || !this._isGhosttyWindow(win) || win.get_transient_for()) return;
+        // Extra Ghostty windows (Ctrl+Shift+N, inspector) must not replace the dropdown.
+        if (this._actor?.meta_window && this._actor !== actor) return;
+        this._onGhosttyMapped(actor, win);
       },
     );
 
@@ -195,7 +198,7 @@ export default class NeoguakeExtension extends Extension {
     }
     this._settingsSignalIds = [];
 
-    this._teardownActor(false);
+    this._teardownActor();
     this._settings = null;
   }
 
@@ -320,7 +323,7 @@ export default class NeoguakeExtension extends Extension {
   }
 
   quitGhostty(): void {
-    this._teardownActor(false);
+    this._teardownActor();
     Gio.DBus.session.call(
       GHOSTTY_APP_ID,
       GHOSTTY_PATH,
@@ -394,6 +397,8 @@ export default class NeoguakeExtension extends Extension {
       this._attachActor(existing);
       const win = existing.meta_window;
       if (win.minimized) {
+        // Set before unminimize so _onMinimizedChanged doesn't treat it as external.
+        this._state = 'showing';
         Main.wm.skipNextEffect(existing);
         win.unminimize();
       }
@@ -479,10 +484,10 @@ export default class NeoguakeExtension extends Extension {
 
     const win = actor.meta_window;
     if (win) {
-      if (win.can_minimize()) {
-        Main.wm.skipNextEffect(actor);
-        win.minimize();
-      }
+      // Always minimize: skip_taskbar can make can_minimize() false, and an unminimized
+      // sticky window gets cloned (visibly) by the workspace-switch animation.
+      Main.wm.skipNextEffect(actor);
+      win.minimize();
       actor.hide();
     }
 
@@ -602,15 +607,52 @@ export default class NeoguakeExtension extends Extension {
       this._clearShowTimeout();
       this._clearPreviousFocus();
       this._detachClip();
+      this._disconnectMinimized();
       this._actor = null;
       this._actorDestroyId = 0;
       this._showCancelled = false;
       this._state = 'hidden';
     });
+
+    const win = actor.meta_window;
+    if (win) {
+      this._minimizedWin = win;
+      this._minimizedId = win.connect('notify::minimized', () =>
+        this._onMinimizedChanged(actor, win),
+      );
+    }
   }
 
-  private _teardownActor(hideIfShown: boolean): void {
-    const wasShown = this._state === 'shown' || this._state === 'showing';
+  // Keep the state machine in sync when something else (Ghostty present(), Super+H)
+  // minimizes or unminimizes the window behind our back.
+  private _onMinimizedChanged(actor: Meta.WindowActor, win: Meta.Window): void {
+    if (this._actor !== actor) return;
+    if (win.minimized) {
+      if (this._state !== 'shown' && this._state !== 'showing') return;
+      this._transitionSeq++;
+      actor.remove_all_transitions();
+      this._detachClip();
+      actor.translation_x = 0;
+      actor.translation_y = 0;
+      this._state = 'hidden';
+      return;
+    }
+    if (this._state !== 'hidden') return;
+    this._clearShowTimeout();
+    this._applyStacking(win);
+    this._applyGeometry(win, this._computeLayout());
+    this._state = 'shown';
+  }
+
+  private _disconnectMinimized(): void {
+    if (this._minimizedWin && this._minimizedId) {
+      this._minimizedWin.disconnect(this._minimizedId);
+    }
+    this._minimizedWin = null;
+    this._minimizedId = 0;
+  }
+
+  private _teardownActor(): void {
     this._transitionSeq++;
     this._clearShowTimeout();
     this._clearPreviousFocus();
@@ -621,15 +663,12 @@ export default class NeoguakeExtension extends Extension {
       actor.remove_all_transitions();
       actor.translation_x = 0;
       actor.translation_y = 0;
-      actor.show();
+      // Showing a minimized window's actor would paint it while Mutter thinks it's hidden.
+      if (!win?.minimized) actor.show();
       if (win) {
         win.unstick();
         win.unmake_above();
         win.show_in_window_list();
-        if (hideIfShown && wasShown && win.can_minimize()) {
-          Main.wm.skipNextEffect(actor);
-          win.minimize();
-        }
       }
       this._detachActor();
     }
@@ -639,6 +678,7 @@ export default class NeoguakeExtension extends Extension {
 
   private _detachActor(): void {
     this._detachClip();
+    this._disconnectMinimized();
     if (this._actor && this._actorDestroyId) {
       this._actor.disconnect(this._actorDestroyId);
     }
