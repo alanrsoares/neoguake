@@ -2,6 +2,8 @@
 
 A Wayland-native Guake-style drop-down layer for **Ghostty 1.4+** on **GNOME 50/51** (Fedora 45+), built with a **TypeScript GNOME Shell Extension** and a **Rust D-Bus CLI**.
 
+![Neoguake dropped down from the top edge, split into top and a shell](docs/screenshot.png)
+
 Ghostty's built-in Quick Terminal relies on `wlr-layer-shell`, which GNOME/Mutter does not implement. Neoguake fills that gap natively using a dedicated Ghostty instance (`--class=org.neoguake.Ghostty`).
 
 ## Architecture
