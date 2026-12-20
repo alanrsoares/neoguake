@@ -6,6 +6,12 @@ A Wayland-native Guake-style drop-down layer for **Ghostty 1.4+** on **GNOME 50/
 
 Ghostty's built-in Quick Terminal relies on `wlr-layer-shell`, which GNOME/Mutter does not implement. Neoguake fills that gap natively using a dedicated Ghostty instance (`--class=org.neoguake.Ghostty`).
 
+## Screenshots
+
+| Ghostty tab overview | Fullscreen (`Shift+F12`) |
+| --- | --- |
+| ![Ghostty tab overview inside the Neoguake dropdown](docs/tab-overview.png) | ![Neoguake in fullscreen mode](docs/fullscreen.png) |
+
 ## Architecture
 
 1. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 50/51 extension that manages global hotkeys (`F12` toggle, `Shift+F12` fullscreen), docks Ghostty against any screen edge (`top` / `bottom` / `left` / `right`) with configurable width/height/alignment and monitor policy, clips & animates slide transitions via Clutter, restores previous focus on hide, handles Overview and pin/stay-open state, and provides an optional top-bar indicator.
