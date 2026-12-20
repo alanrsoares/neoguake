@@ -2,6 +2,7 @@
   "name": "neoguake-extension",
   "version": "0.3.0",
   "description": "TypeScript GNOME Shell 51 Extension for Neoguake",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
