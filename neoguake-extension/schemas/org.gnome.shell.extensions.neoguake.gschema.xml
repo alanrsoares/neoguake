@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
-  <schema id="org.neoguake.extension" path="/org/neoguake/extension/">
+  <schema id="org.gnome.shell.extensions.neoguake" path="/org/gnome/shell/extensions/neoguake/">
     <key name="toggle-shortcut" type="as">
       <default>['F12']</default>
       <summary>Toggle hotkey</summary>

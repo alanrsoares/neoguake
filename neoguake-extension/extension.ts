@@ -52,7 +52,7 @@ export default class NeoguakeExtension extends Extension {
   private _transitionSeq = 0;
 
   enable(): void {
-    const settings = this.getSettings('org.neoguake.extension');
+    const settings = this.getSettings('org.gnome.shell.extensions.neoguake');
     this._settings = settings;
     this._state = 'hidden';
     this._actor = null;

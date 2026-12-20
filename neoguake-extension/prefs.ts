@@ -12,7 +12,7 @@ const DEFAULT_FULLSCREEN_SHORTCUT = '<Shift>F12';
 
 export default class NeoguakePreferences extends ExtensionPreferences {
   async fillPreferencesWindow(window: Adw.PreferencesWindow): Promise<void> {
-    const settings = this.getSettings('org.neoguake.extension');
+    const settings = this.getSettings('org.gnome.shell.extensions.neoguake');
     const signalIds: number[] = [];
 
     const page = new Adw.PreferencesPage({

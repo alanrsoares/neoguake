@@ -36,7 +36,7 @@ install-extension:
 	install -Dm644 neoguake-extension/metadata.json $(EXTDIR)/metadata.json
 	install -Dm644 neoguake-extension/dist/extension.js $(EXTDIR)/extension.js
 	install -Dm644 neoguake-extension/dist/prefs.js $(EXTDIR)/prefs.js
-	install -Dm644 neoguake-extension/schemas/org.neoguake.extension.gschema.xml $(EXTDIR)/schemas/org.neoguake.extension.gschema.xml
+	install -Dm644 neoguake-extension/schemas/org.gnome.shell.extensions.neoguake.gschema.xml $(EXTDIR)/schemas/org.gnome.shell.extensions.neoguake.gschema.xml
 	glib-compile-schemas $(EXTDIR)/schemas/
 
 install: build install-bin install-extension
@@ -50,7 +50,7 @@ pack: build-extension
 	rm -rf target/pack && mkdir -p target/pack
 	cp neoguake-extension/metadata.json neoguake-extension/dist/extension.js neoguake-extension/dist/prefs.js target/pack/
 	gnome-extensions pack target/pack --force --out-dir=target \
-		--schema=$(CURDIR)/neoguake-extension/schemas/org.neoguake.extension.gschema.xml
+		--schema=$(CURDIR)/neoguake-extension/schemas/org.gnome.shell.extensions.neoguake.gschema.xml
 	@echo "Upload target/$(EXTUUID).shell-extension.zip at https://extensions.gnome.org/upload/"
 
 enable:
