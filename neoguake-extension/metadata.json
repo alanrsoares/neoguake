@@ -1,7 +1,8 @@
 {
   "uuid": "neoguake@alanrsoares.me",
-  "name": "Neoguake Dropdown Helper",
-  "description": "Wayland-native drop-down positioning, slide animation, and global hotkey helper for Neoguake",
+  "name": "Neoguake",
+  "description": "Quake-style drop-down Ghostty terminal for GNOME on Wayland.\n\nPress F12 to slide a dedicated Ghostty window in from any screen edge, Shift+F12 for fullscreen. Configurable size, alignment, monitor, animation, pin and focus behaviour.\n\nRequires Ghostty to be installed. Optional CLI: https://github.com/alanrsoares/neoguake",
   "shell-version": ["50", "51"],
+  "settings-schema": "org.neoguake.extension",
   "url": "https://github.com/alanrsoares/neoguake"
 }

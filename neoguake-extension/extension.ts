@@ -31,8 +31,8 @@ type VisibilityState = 'hidden' | 'showing' | 'shown' | 'hiding';
 
 export default class NeoguakeExtension extends Extension {
   private _settings: Gio.Settings | null = null;
-  private _shellDBus = new ShellDBus();
-  private _indicator = new NeoguakeIndicator();
+  private _shellDBus: ShellDBus | null = null;
+  private _indicator: NeoguakeIndicator | null = null;
 
   private _state: VisibilityState = 'hidden';
   private _actor: Meta.WindowActor | null = null;
@@ -72,6 +72,9 @@ export default class NeoguakeExtension extends Extension {
       Shell.ActionMode.NORMAL,
       () => this.toggleFullscreen(),
     );
+
+    this._shellDBus = new ShellDBus();
+    this._indicator = new NeoguakeIndicator();
 
     this._shellDBus.enable({
       toggle: () => this.toggle(),
@@ -164,8 +167,10 @@ export default class NeoguakeExtension extends Extension {
   disable(): void {
     Main.wm.removeKeybinding('toggle-shortcut');
     Main.wm.removeKeybinding('fullscreen-shortcut');
-    this._indicator.disable();
-    this._shellDBus.disable();
+    this._indicator?.disable();
+    this._indicator = null;
+    this._shellDBus?.disable();
+    this._shellDBus = null;
 
     if (this._mapSignalId) {
       global.window_manager.disconnect(this._mapSignalId);
@@ -339,11 +344,11 @@ export default class NeoguakeExtension extends Extension {
   private _syncIndicator(): void {
     if (!this._settings) return;
     if (!this._settings.get_boolean('show-indicator')) {
-      this._indicator.disable();
+      this._indicator?.disable();
       return;
     }
 
-    this._indicator.enable(this._settings, {
+    this._indicator?.enable(this._settings, {
       toggle: () => this.toggle(),
       isVisible: () => this._state === 'shown' || this._state === 'showing',
       setHeight: (height: number) => this.setHeight(height),

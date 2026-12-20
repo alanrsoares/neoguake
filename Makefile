@@ -3,7 +3,7 @@ BINDIR ?= $(PREFIX)/bin
 EXTUUID := neoguake@alanrsoares.me
 EXTDIR ?= $(HOME)/.local/share/gnome-shell/extensions/$(EXTUUID)
 
-.PHONY: all build build-extension check lint test install install-bin install-extension enable disable uninstall clean
+.PHONY: all build build-extension check lint test install install-bin install-extension pack enable disable uninstall clean
 
 all: build
 
@@ -45,6 +45,13 @@ install: build install-bin install-extension
 	@echo "Enable the extension with: make enable"
 	@echo "Note: On Wayland, log out and back in if this is a fresh install."
 	@echo "========================================================"
+
+pack: build-extension
+	rm -rf target/pack && mkdir -p target/pack
+	cp neoguake-extension/metadata.json neoguake-extension/dist/extension.js neoguake-extension/dist/prefs.js target/pack/
+	gnome-extensions pack target/pack --force --out-dir=target \
+		--schema=$(CURDIR)/neoguake-extension/schemas/org.neoguake.extension.gschema.xml
+	@echo "Upload target/$(EXTUUID).shell-extension.zip at https://extensions.gnome.org/upload/"
 
 enable:
 	gnome-extensions enable $(EXTUUID)
