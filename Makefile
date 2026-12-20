@@ -29,6 +29,7 @@ build: build-extension
 
 install-bin:
 	install -Dm755 target/release/neoguake $(BINDIR)/neoguake
+	ln -sf neoguake $(BINDIR)/nguake
 
 install-extension:
 	mkdir -p $(EXTDIR)/schemas
@@ -53,7 +54,7 @@ disable:
 
 uninstall:
 	-gnome-extensions disable $(EXTUUID)
-	rm -f $(BINDIR)/neoguake
+	rm -f $(BINDIR)/neoguake $(BINDIR)/nguake
 	rm -rf $(EXTDIR)
 
 clean:

@@ -7,7 +7,7 @@ Ghostty's built-in Quick Terminal relies on `wlr-layer-shell`, which GNOME/Mutte
 ## Architecture
 
 1. **`neoguake-extension`** (`org.neoguake.Shell`): Lightweight GNOME Shell 50/51 extension that manages global hotkeys (`F12` toggle, `Shift+F12` fullscreen), docks Ghostty against any screen edge (`top` / `bottom` / `left` / `right`) with configurable width/height/alignment and monitor policy, clips & animates slide transitions via Clutter, restores previous focus on hide, handles Overview and pin/stay-open state, and provides an optional top-bar indicator.
-2. **`neoguake`** (`neoguake-cli`): CLI controller talking to `org.neoguake.Shell` and Ghostty's `org.gtk.Actions` D-Bus interface.
+2. **`neoguake`** (`neoguake-cli`): CLI controller (also installed as the `nguake` alias) talking to `org.neoguake.Shell` and Ghostty's `org.gtk.Actions` D-Bus interface.
 
 *(The legacy VTE4/GTK4 daemon was removed to focus exclusively on Ghostty; it remains available in git history.)*
 
